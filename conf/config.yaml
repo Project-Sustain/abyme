@@ -1,0 +1,42 @@
+# conf/config.yaml
+defaults:
+  - _self_
+  - arm: B0
+
+# Training Hyperparameters
+seed: 0
+budget: 50
+node:  {views: [text], fusion: none}
+query: {intents: 1, view_gates: false}
+loss:  {predicate_weight: 0.0}
+
+# Evaluation Metrics
+split: validation
+variant: orig
+metrics: [hits@1, hits@5, hits@10, hits@20, recall@1, recall@5, recall@10, recall@20,
+          f1@1, f1@5, f1@10, f1@20, mrr]
+slice_metrics: [hits@1, hits@5, hits@10, hits@20, recall@1, recall@5, recall@10, recall@20, mrr]
+select: recall@20
+slices:
+  named: role == "named"
+  hinted: role == "hinted"
+  hinted_unpopular: role == "hinted" and not popular   # §6.6
+  unmentioned: role == "unmentioned"
+  answer: role == "answer"
+  popular: popular
+  unseen: train_golds == 0
+  homonym: homonyms > 0
+  hop1: hops == 1
+  hop2: hops == 2
+  hop3plus: hops >= 3
+  unconnected: hops.isna()
+
+# Paths
+entities_path: data/version_4.5/qa/entities.tsv
+qa_path: data/version_4.5/qa/${split}.jsonl
+rankings_path: ${hydra:runtime.output_dir}/rankings/${split}.${variant}.jsonl
+ledger_path: runs/ledger.jsonl
+
+hydra:
+  run:
+    dir: runs/${name}/seed${seed}

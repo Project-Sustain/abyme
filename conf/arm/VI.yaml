@@ -1,0 +1,6 @@
+# @package _global_
+# conf/arm/VI.yaml
+
+name: VI
+node:  {views: [text, taxonomy, relational, schema], fusion: partitioned}
+query: {intents: 4, view_gates: true}

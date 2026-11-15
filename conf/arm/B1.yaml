@@ -1,0 +1,6 @@
+# @package _global_
+# GFM-RAG-style Built-In NER + Linker
+
+name: B1
+node:  {views: [text], fusion: partitioned}
+query: {intents: 0, view_gates: false}
