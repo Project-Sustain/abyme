@@ -296,5 +296,6 @@ off must reproduce the arm it was added to.
   position alone (train, then test, then validation). Freya will add a column for it. The `sub` variants
   are not encoded yet.
 - The `conv` variant (conversational rewrite by gemma4) is not built.
-- How GFM-RAG exposes its linker output has not been checked; it decides how much work the B1 adapter is.
+- B1 adapter: GFM-RAG's ColBERT linker returns index strings keyed by mention, not entity IDs. The
+  proposed adapter design is in `docs/b1-adapter-plan.md` (2026-11-15).
 - Variants for the training split are not built; they are needed only if an arm trains on them.

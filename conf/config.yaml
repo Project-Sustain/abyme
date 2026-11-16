@@ -13,8 +13,9 @@ loss:  {predicate_weight: 0.0}
 # Evaluation Metrics
 split: validation
 variant: orig
+subset: false   # true: score only the QA rows flagged subset
 metrics: [hits@1, hits@5, hits@10, hits@20, recall@1, recall@5, recall@10, recall@20,
-          f1@1, f1@5, f1@10, f1@20, mrr]
+          f1@1, f1@5, f1@10, f1@20, setf1, mrr]
 slice_metrics: [hits@1, hits@5, hits@10, hits@20, recall@1, recall@5, recall@10, recall@20, mrr]
 select: recall@20
 slices:

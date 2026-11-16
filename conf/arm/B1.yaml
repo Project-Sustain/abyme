@@ -1,6 +1,7 @@
 # @package _global_
-# GFM-RAG-style Built-In NER + Linker
-
+# GFM-RAG's NER + linker (docs/b1-adapter-plan.md)
 name: B1
-node:  {views: [text], fusion: partitioned}
-query: {intents: 0, view_gates: false}
+subset: true
+ner:    {model: gemma4:12b, think: false, temperature: 0.0, num_predict: 512, threads: 8, base_url: "http://localhost:11434"}
+linker: {kind: colbert, model: colbert-ir/colbertv2.0}    # kind: dense uses encode.py's Qwen3 cache
+merge:  round_robin                                       # top1 = GFM-RAG as shipped

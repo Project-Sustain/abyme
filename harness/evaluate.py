@@ -8,9 +8,6 @@ from pathlib import Path
 from omegaconf import DictConfig
 from hydra.core.hydra_config import HydraConfig
 
-
-ENTITIES = ["entities.tsv"]
-
 METRICS = {}
 def metric(name):
     def register(fn):
@@ -33,6 +30,12 @@ def recall(t, k):
 def f1(t, k):
     return 2 * _in_top(t, k) / (k + t.groupby("id").size())
 
+@metric("setf1")
+def setf1(t, k=None):
+    # the list's own F1: 2c / (len(list) + n); equals f1@k for a list of exactly k nodes
+    found = t["rank"].notna().groupby(t["id"]).sum()
+    return 2 * found / (t.groupby("id")["list_len"].first() + t.groupby("id").size())
+
 @metric("mrr")
 def mrr(t, k=None):
     rank = t["rank"] if k is None else t["rank"].where(t["rank"] <= k)
@@ -54,16 +57,21 @@ def score(t, names):
 
 def score_slices(t, cfg):
     out = {"all": score(t, cfg.metrics)}
+    found = t["rank"].notna()
     for name, query in cfg.slices.items():
-        s = t.query(query, engine="python")
-        out[name] = score(s.assign(rank=s["filtered_rank"]), cfg.slice_metrics)
+        in_slice = t.eval(query, engine="python")
+        other = (found & ~in_slice).astype(int)
+        above = other.groupby(t["id"]).cumsum() - other   # t is sorted by id, then rank
+        out[name] = score(t[in_slice].assign(rank=(t["rank"] - above)[in_slice]), cfg.slice_metrics)
     return pd.concat(out, axis=1)
 
-def add_filtered_rank(t):
-    t = t.sort_values(["id", "rank"], na_position="last")
-    found = t["rank"].notna().astype(int)
-    above = found.groupby(t["id"]).cumsum() - found
-    return t.assign(filtered_rank=t["rank"] - above)
+def select_rows(qa, rankings, variant, subset):
+    if "variant" in qa:
+        qa = qa[qa["variant"] == variant]
+    if subset:
+        qa = qa[qa["subset"]]
+        rankings = rankings[rankings["id"].isin(qa["id"])]   # lets a full-split ranking be read on the subset
+    return qa, rankings
 
 def read_entities(entities_path):
     return pd.read_csv(entities_path, sep="\t")
@@ -94,7 +102,7 @@ def validate_rankings(entities, qa, ranks, expected_k=50):
     size = ranks["nodes"].map(len)
     assert size.le(expected_k).all(), f"ERROR: Exceeds top-k budget"
     assert ranks["nodes"].map(lambda n: len(set(n))).eq(size).all(), "ERROR: Lists repeat nodes"
-    assert ranks["nodes"].explode().isin(entities["entity"]).all(), "ERROR: A retrieved node is not in the pool of valid nodes"
+    assert ranks["nodes"].explode().dropna().isin(entities["entity"]).all(), "ERROR: A retrieved node is not in the pool of valid nodes"
 
 def create_golds_table(entities, qa, ranks):
     golds = qa[["id", "golds"]].explode("golds", ignore_index=True)
@@ -103,10 +111,14 @@ def create_golds_table(entities, qa, ranks):
     gold_table = golds.merge(entities, on="entity", how="left", validate="many_to_one")
 
     r = ranks[["id", "nodes"]].explode("nodes", ignore_index=True).rename(columns={"nodes": "entity"})
+    r = r.dropna(subset=["entity"])   # an empty list explodes to NaN; it must not take rank 1
     r["rank"] = r.groupby("id").cumcount()+1
     gold_table = gold_table.merge(r, on=["id", "entity"], how="left", validate="many_to_one")
+    list_len = pd.DataFrame({"id": ranks["id"], "list_len": ranks["nodes"].map(len)})
+    gold_table = gold_table.merge(list_len, on="id", how="left", validate="many_to_one")
+    gold_table = gold_table.sort_values(["id", "rank"], na_position="last")
 
-    return add_filtered_rank(gold_table)
+    return gold_table
     
 def flatten(metrics_dict):
     line = {k: v for k, v in metrics_dict.items() if k not in ("slices", "select")}
@@ -130,6 +142,7 @@ def get_metrics_dict(cfg, gold_table, scores):
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
     date = datetime.datetime.now().isoformat(timespec="seconds")
     return {"arm": cfg.name, "seed": cfg.seed, "split": cfg.split, "variant": cfg.variant,
+            "subset": bool(cfg.subset), "list_length": float(gold_table.groupby("id")["list_len"].first().mean()),
             "commit": commit, "date": date,
             "select": {"metric": cfg.select, "value": slices["all"][cfg.select]},
             "slices": slices}
@@ -139,7 +152,7 @@ def record_evaluation(cfg, gold_table, scores):
 
     results = Path(HydraConfig.get().runtime.output_dir, "results")
     results.mkdir(parents=True, exist_ok=True)
-    stem = f"{cfg.split}.{cfg.variant}"
+    stem = f"{cfg.split}.{cfg.variant}" + (".subset" if cfg.subset else "")
 
     (results / f"{stem}.json").write_text(json.dumps(metrics_dict, indent=2))
     gold_table.to_parquet(results / f"{stem}.golds.parquet", index=False)
@@ -158,10 +171,8 @@ def main(cfg: DictConfig) -> None:
     qa = read_qa(cfg.qa_path)
 
     assert ("variant" in qa) == (cfg.variant != "orig"), f"ERROR: variant {cfg.variant!r} does not match {cfg.qa_path}"
-    if "variant" in qa:
-        qa = qa[qa["variant"] == cfg.variant]
-
     rankings = read_rankings(cfg.rankings_path)
+    qa, rankings = select_rows(qa, rankings, cfg.variant, cfg.subset)
     validate_rankings(entities, qa, rankings, cfg.budget)
     
     gold_table = create_golds_table(entities, qa, rankings)

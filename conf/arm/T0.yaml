@@ -1,0 +1,4 @@
+# @package _global_
+# GFM-RAG's NER + linker (docs/b1-adapter-plan.md)
+name: T0
+model: Qwen/Qwen3-Embedding-0.6B

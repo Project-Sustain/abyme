@@ -17,6 +17,11 @@ DEFAULT_MODEL= "Qwen/Qwen3-Embedding-0.6B"
 ENTITIES = ["text_entities.tsv"]
 QUERIES = ["train.jsonl", "test.jsonl", "validation.jsonl"]
 
+def load_encoder(model_name=DEFAULT_MODEL):
+    model = SentenceTransformer(model_name, model_kwargs={"torch_dtype": bfloat16})
+    model.max_seq_length = 1024
+    return model
+
 # Fetch YAGO .ttl files, queries from args, embedding model to use w/ defaults
 def encode(yago_path, query_path, model_name=DEFAULT_MODEL):
 
@@ -27,8 +32,7 @@ def encode(yago_path, query_path, model_name=DEFAULT_MODEL):
     entity_ids.to_csv(f"cache/entity_ids.csv", index=True)
     query_ids.to_csv(f"cache/query_ids.csv", index=True)
 
-    model = SentenceTransformer(model_name, model_kwargs={"torch_dtype": bfloat16})
-    model.max_seq_length = 1024
+    model = load_encoder(model_name)
 
     node_embs = model.encode_document(entity_texts, batch_size=32, normalize_embeddings=True, show_progress_bar=True)
     np.save(f"cache/entity_embeddings.npy", node_embs.astype(np.float16))
@@ -62,10 +66,7 @@ def load_queries(query_path):
         ignore_index=True
     )
 
-    data = data[["id", "question"]]
-    return data["id"], data["question"].to_list()
-
-# Push embeddings to vector DB of choice (Chroma, Milvus, etc.) OR store them as flat [id, [embedding]] .pth files
+    return data[["split", "id"]], data["question"].to_list()
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

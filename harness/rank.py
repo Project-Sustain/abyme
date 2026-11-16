@@ -1,0 +1,37 @@
+import datetime
+import json
+import sys
+import time
+import torch
+import hydra
+import numpy as np
+import pandas as pd
+
+from pathlib import Path
+from omegaconf import DictConfig
+
+from models.gfmrag_ner.process_qa import read_questions, write_jsonl
+
+ENTITY_ID_CACHE = "cache/entity_ids.csv"
+QUERY_ID_CACHE = "cache/query_ids.csv"
+
+@hydra.main(version_base="1.3", config_path="../conf", config_name="config")
+def main(cfg: DictConfig) -> None:
+    entity_ids = pd.read_csv(ENTITY_ID_CACHE, index_col=0)["entity"].tolist()
+    questions = read_questions(cfg)
+    assert cfg.variant == "orig", "ERROR: cache/query_embeddings.npy holds the orig questions only"
+    question_ids = pd.read_csv(QUERY_ID_CACHE, index_col=0, dtype={"id": str})     # index = row in query_embeddings.npy
+    question_ids = question_ids[question_ids["split"] == cfg.split]
+    rows = pd.Series(question_ids.index, index=question_ids["id"]).loc[questions["id"]].to_numpy()
+    Q = torch.from_numpy(np.load("cache/query_embeddings.npy", mmap_mode="r")[rows])
+    E = torch.from_numpy(np.load("cache/entity_embeddings.npy"))
+    E = E.cuda() if torch.cuda.is_available() else E.float()
+    nodes = []
+
+    for chunk in range(0, len(Q), 256): # Search over 256 queries at a time
+        idx = torch.topk(Q[chunk:chunk+256].to(E.device, E.dtype) @ E.T, cfg.budget, dim=1).indices
+        nodes += [[entity_ids[j] for j in row] for row in idx.tolist()]
+    write_jsonl(cfg.rankings_path, [{"id": i, "nodes": n, "intents": [0] * len(n)} for i, n in zip(questions["id"], nodes)])
+
+if __name__ == "__main__":
+    main()
