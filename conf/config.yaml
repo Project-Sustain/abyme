@@ -8,7 +8,13 @@ seed: 0
 budget: 50
 node:  {views: [text], fusion: none}
 query: {intents: 1, view_gates: false}
-loss:  {predicate_weight: 0.0}
+loss:  {predicate_weight: 0.0, logq: true}
+device: cuda
+epochs: 10
+hyperparams: {B: 512, k: 4096, tau: 0.05}   # batch size, uniform negatives per step, softmax temperature
+optimizer: {_target_: torch.optim.AdamW, lr: 1.0e-3, weight_decay: 0.01}
+train_data: data/version_4.5/qa/train.jsonl
+eval_data: data/version_4.5/qa/validation.jsonl
 
 # Evaluation Metrics
 split: validation
@@ -36,6 +42,7 @@ slices:
 entities_path: data/version_4.5/qa/entities.tsv
 qa_path: data/version_4.5/qa/${split}.jsonl
 rankings_path: ${hydra:runtime.output_dir}/rankings/${split}.${variant}.jsonl
+model_path: ${hydra:runtime.output_dir}/checkpoint.pt
 ledger_path: runs/ledger.jsonl
 
 hydra:

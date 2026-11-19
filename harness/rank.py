@@ -1,16 +1,12 @@
-import datetime
-import json
-import sys
-import time
 import torch
 import hydra
 import numpy as np
 import pandas as pd
 
-from pathlib import Path
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 from models.gfmrag_ner.process_qa import read_questions, write_jsonl
+from utils import load_node_inputs
 
 ENTITY_ID_CACHE = "cache/entity_ids.csv"
 QUERY_ID_CACHE = "cache/query_ids.csv"
@@ -24,12 +20,23 @@ def main(cfg: DictConfig) -> None:
     question_ids = question_ids[question_ids["split"] == cfg.split]
     rows = pd.Series(question_ids.index, index=question_ids["id"]).loc[questions["id"]].to_numpy()
     Q = torch.from_numpy(np.load("cache/query_embeddings.npy", mmap_mode="r")[rows])
-    E = torch.from_numpy(np.load("cache/entity_embeddings.npy"))
-    E = E.cuda() if torch.cuda.is_available() else E.float()
-    nodes = []
 
-    for chunk in range(0, len(Q), 256): # Search over 256 queries at a time
-        idx = torch.topk(Q[chunk:chunk+256].to(E.device, E.dtype) @ E.T, cfg.budget, dim=1).indices
+    checkpoint = torch.load(cfg.model_path, weights_only=True, map_location=cfg.device)
+    model = hydra.utils.instantiate(OmegaConf.create(checkpoint["cfg"]).model)
+    model.load_state_dict(checkpoint["model"]); model.to(device=cfg.device) 
+    model.eval()
+
+    inputs = load_node_inputs(cfg) # Retrieve the per-entity information we need for a given run
+    inputs = {view: x.to(cfg.device) for view, x in inputs.items()} # Put the inputs on-device before anything else
+    xE = model.encode_nodes(inputs) # Those representations are handed over to the model to unpack
+
+    nodes = []
+    torch.inference_mode()
+    for chunk in range(0, len(Q), 256): # Evaluate 256 queries at a time
+        b = Q[chunk:chunk+256].to(cfg.device, xE.dtype)
+        xQ = model.encode_queries(b)
+
+        idx = torch.topk(xQ[:,0].to(xE.device, xE.dtype) @ xE.T, cfg.budget, dim=1).indices
         nodes += [[entity_ids[j] for j in row] for row in idx.tolist()]
     write_jsonl(cfg.rankings_path, [{"id": i, "nodes": n, "intents": [0] * len(n)} for i, n in zip(questions["id"], nodes)])
 

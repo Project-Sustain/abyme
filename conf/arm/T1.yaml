@@ -1,0 +1,4 @@
+# @package _global_
+# Simple learned residual head on top of semantic embedder
+name: T1
+model: {_target_: models.text_res.model.TwoTower, d: 1024, hidden: 1024}
