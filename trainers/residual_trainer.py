@@ -15,6 +15,7 @@ class ResidualTrainer():
             optimizer,
             train_data,
             eval_data,
+            inputs,
             **kwargs
     ) -> None:
         self.cfg = cfg
@@ -25,6 +26,7 @@ class ResidualTrainer():
 
         self.train_data = train_data
         self.eval_data = eval_data
+        self.inputs = inputs
         self.B, self.k, self.tau = cfg.hyperparams.B, cfg.hyperparams.k, cfg.hyperparams.tau
 
         self.query_ids = pd.read_csv('cache/query_ids.csv', index_col=0, dtype={"id": str})
@@ -44,7 +46,8 @@ class ResidualTrainer():
         G = torch.nn.utils.rnn.pad_sequence(gold_lists, batch_first=True, padding_value=-1)
 
         Q = torch.from_numpy(np.load("cache/query_embeddings.npy", mmap_mode="r")[query_rows]).float()
-        E = torch.from_numpy(np.load("cache/entity_embeddings.npy")).float().to(device)
+        self.inputs = {view: x.to(device) for view, x in self.inputs.items()}
+        E = self.inputs["text"]
 
         val_query_rows, val_gold_lists = self.read_queries(split="validation", split_path=self.eval_data)
 
@@ -72,11 +75,8 @@ class ResidualTrainer():
                 neg = torch.randint(0, N, (k,), device=device)
                 cand = torch.unique(torch.cat([gb[gb >= 0], neg]))
                 
-                xq = Q[b].to(device=device)
-                xe = E[cand].to(device=device)
-
-                q = model.query_net(xq)
-                e = model.entity_net(xe)
+                q = model.encode_queries(Q[b].to(device)).squeeze(1)   # one intent; K > 1 fails in the loss
+                e = model.encode_nodes(self.inputs, rows=cand)
 
                 # Without log_q term, model learns log_p(e|q) - logQ(e), where Q(e) = chance that e lands in candidate set
                 # Measures how much more likely v is for the question than in general

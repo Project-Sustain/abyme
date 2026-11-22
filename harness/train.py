@@ -17,9 +17,9 @@ def main(cfg: DictConfig) -> None:
     model = hydra.utils.instantiate(cfg.model)
     optimizer = hydra.utils.instantiate(cfg.optimizer, params=model.parameters())
     # train_loader = hydra.utils.instantiate(cfg.train_loader)
-    # inputs = load_node_inputs(cfg)
+    inputs = load_node_inputs(cfg)
 
-    ResidualTrainer(cfg, model, optimizer, cfg.train_data, cfg.eval_data).train()
+    ResidualTrainer(cfg, model, optimizer, cfg.train_data, cfg.eval_data, inputs).train()
 
 if __name__ == "__main__":
     main()

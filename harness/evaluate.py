@@ -1,12 +1,15 @@
 import datetime
 import json
 import subprocess
+import numpy as np
 import pandas as pd
 import hydra
 
 from pathlib import Path
 from omegaconf import DictConfig
 from hydra.core.hydra_config import HydraConfig
+
+from harness.hops import load_graph, nearest_gold_hops
 
 METRICS = {}
 def metric(name):
@@ -64,6 +67,32 @@ def score_slices(t, cfg):
         above = other.groupby(t["id"]).cumsum() - other   # t is sorted by id, then rank
         out[name] = score(t[in_slice].assign(rank=(t["rank"] - above)[in_slice]), cfg.slice_metrics)
     return pd.concat(out, axis=1)
+
+def score_hops(entities, qa, ranks, names, hub_degree, graph=None, cap=4):
+    '''
+        Undirected KG hops from each seed to the question's nearest gold (0 if the seed is a gold)
+        seedhops@k: mean over the first k seeds, where cap stands for "cap or more, or unreachable"
+        seedfar@k: share of the first k seeds at cap
+        seedhops_nohub@k, seedfar_nohub@k: the same without paths through nodes of degree > hub_degree
+        An empty list scores as all far. Returns one row per question, one column per metric
+    '''
+    parsed = [(name, *name.partition("@")[::2]) for name in names]
+    row = pd.Series(range(len(entities)), index=entities["entity"])
+    nodes = ranks.set_index("id")["nodes"].loc[qa["id"]].str[:max(int(k) for _, _, k in parsed)]
+    golds = qa["golds"].map(lambda gs: [g["entity"] for g in gs])
+    flat = lambda lists: (row.loc[[e for l in lists for e in l]].to_numpy(np.int64), np.r_[0, np.cumsum([len(l) for l in lists])])
+    indptr, indices = graph or load_graph(entities["entity"])
+    seed_rows, seed_ptr = flat(nodes)
+    hops = {}
+    for suffix, hub in (("", 0), ("_nohub", hub_degree)):
+        flat_hops = nearest_gold_hops(indptr, indices, *flat(golds), seed_rows, seed_ptr, cap, hub)
+        hops[suffix] = [flat_hops[a:b] for a, b in zip(seed_ptr, seed_ptr[1:])]
+    fns = {"seedhops": lambda h: h.mean() if len(h) else float(cap), "seedfar": lambda h: (h == cap).mean() if len(h) else 1.0}
+    out = {}
+    for name, base, k in parsed:
+        fn, nohub, _ = base.partition("_nohub")
+        out[name] = [fns[fn](h[:int(k)]) for h in hops[nohub]]
+    return pd.DataFrame(out, index=pd.Index(qa["id"], name="id"))
 
 def select_rows(qa, rankings, variant, subset):
     if "variant" in qa:
@@ -177,6 +206,7 @@ def main(cfg: DictConfig) -> None:
     
     gold_table = create_golds_table(entities, qa, rankings)
     scores = score_slices(gold_table, cfg)
+    scores = pd.concat([scores, pd.concat({"all": score_hops(entities, qa, rankings, cfg.hop_metrics, cfg.hub_degree)}, axis=1)], axis=1)
 
     record_evaluation(cfg, gold_table, scores)
 

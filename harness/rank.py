@@ -21,6 +21,16 @@ def main(cfg: DictConfig) -> None:
     rows = pd.Series(question_ids.index, index=question_ids["id"]).loc[questions["id"]].to_numpy()
     Q = torch.from_numpy(np.load("cache/query_embeddings.npy", mmap_mode="r")[rows])
 
+    if OmegaConf.select(cfg, "model._target_") is None:
+        print("No model target found, running text-only ranking...")
+        nodes = rank_text_only(cfg, Q, entity_ids, questions)
+    else:
+        nodes = rank_model(cfg, Q, entity_ids, questions)
+    print(f"Writing ranking results to {cfg.rankings_path}...")
+    write_jsonl(cfg.rankings_path, [{"id": i, "nodes": n, "intents": [0] * len(n)} for i, n in zip(questions["id"], nodes)])
+
+def rank_model(cfg, Q, entity_ids, questions):
+
     checkpoint = torch.load(cfg.model_path, weights_only=True, map_location=cfg.device)
     model = hydra.utils.instantiate(OmegaConf.create(checkpoint["cfg"]).model)
     model.load_state_dict(checkpoint["model"]); model.to(device=cfg.device) 
@@ -38,7 +48,19 @@ def main(cfg: DictConfig) -> None:
 
         idx = torch.topk(xQ[:,0].to(xE.device, xE.dtype) @ xE.T, cfg.budget, dim=1).indices
         nodes += [[entity_ids[j] for j in row] for row in idx.tolist()]
-    write_jsonl(cfg.rankings_path, [{"id": i, "nodes": n, "intents": [0] * len(n)} for i, n in zip(questions["id"], nodes)])
+    return nodes
+
+def rank_text_only(cfg, Q, entity_ids, questions):
+    '''Text-only ranker with no model checkpoint'''
+
+    E = torch.from_numpy(np.load("cache/entity_embeddings.npy"))
+    E = E.cuda() if torch.cuda.is_available() else E.float()
+    nodes = []
+
+    for chunk in range(0, len(Q), 256): # Search over 256 queries at a time
+        idx = torch.topk(Q[chunk:chunk+256].to(E.device, E.dtype) @ E.T, cfg.budget, dim=1).indices
+        nodes += [[entity_ids[j] for j in row] for row in idx.tolist()]
+    return nodes
 
 if __name__ == "__main__":
     main()
