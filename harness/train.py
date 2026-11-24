@@ -1,10 +1,10 @@
 import torch
 import hydra
 import numpy as np
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf, open_dict
 
 from trainers.residual_trainer import ResidualTrainer
-from utils import load_node_inputs
+from utils import load_node_inputs, load_class_labels, shuffle_classes
 
 def seed_all(s):
     import random
@@ -14,12 +14,21 @@ def seed_all(s):
 def main(cfg: DictConfig) -> None:
     seed_all(cfg.seed)
 
+    Y = None
+    if OmegaConf.select(cfg, "node.class_dim") is not None:
+        Y, vocab = load_class_labels(cfg)
+        with open_dict(cfg):
+            cfg.model.n_classes = len(vocab)
+
+        if OmegaConf.select(cfg, "loss.class_shuffle"):
+            shuffle_classes(cfg, Y, vocab)
+
     model = hydra.utils.instantiate(cfg.model)
     optimizer = hydra.utils.instantiate(cfg.optimizer, params=model.parameters())
     # train_loader = hydra.utils.instantiate(cfg.train_loader)
     inputs = load_node_inputs(cfg)
 
-    ResidualTrainer(cfg, model, optimizer, cfg.train_data, cfg.eval_data, inputs).train()
+    ResidualTrainer(cfg, model, optimizer, cfg.train_data, cfg.eval_data, inputs, classes=Y).train()
 
 if __name__ == "__main__":
     main()

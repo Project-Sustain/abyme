@@ -1,0 +1,7 @@
+# @package _global_
+name: T1-cls
+node:  {class_dim: 128}
+query: {class_query: false}
+loss:  {class_weight: 0.3}
+model: {_target_: models.text_res.model.TwoTowerWithClasses, d: 1024, hidden: 1024,
+        class_dim: "${node.class_dim}", class_query: "${query.class_query}", class_tau: "${hyperparams.tau}"}

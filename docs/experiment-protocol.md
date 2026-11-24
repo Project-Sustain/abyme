@@ -66,12 +66,69 @@ set changes, change `SUBSET` in `build_qa.py` and re-run `build_qa.py`, `build_e
 | B1 | GFM-RAG's NER + linker | none | status quo |
 | T0 | frozen text vectors | frozen, one vector | the text encoder |
 | T1 | text + trained residual | trained, one vector | training |
+| T1-cls | T1 plus a class head trained as an auxiliary loss | trained, one vector | classes as a training signal |
+| T1-clsq | as T1-cls | one vector, plus a class query | class match in the score |
 | I-K | as T1 | K intents (K = 2, 4, 8) | intents alone |
 | V | four views fused, partitioned | one vector | views alone |
-| V-loo (×4) | V minus one view | one vector | which view pays |
+| V-loo (×4) | V minus one view | one svector | which view pays |
 | VI | four views fused | K intents with view gates | the proposal |
 | VI-lin, V-cat | linear heads; concatenation at 4d | as VI | fusion form and size |
 | VI-pred | as VI | plus predicate supervision | supervised intents |
+
+**Class head (T1-cls, T1-clsq).** Uses classes as a training signal, following JOIE
+[1]: a mapped class space with class negatives is shown to beat a shared one across entities + classes.
+
+Views: | Semantic (text) | Local Topology (L-layer GNN) | T-Box (taxonomy and schema signature) |
+
+- *Map*: a linear P_c takes the node vector z_v to a class space of size d_c, where every class has a vector. z_v keeps
+  size d. Default d_c = 128; sweep 64, 128, 256 (JOIE's best was about a sixth of the entity size).
+- *Vocabulary*: direct classes with at least 5 members. That is 4,276 of 12,360, and 98.8% of entities have one (98.9% of
+  unseen ones). Entities with none skip the class loss.
+- *Loss*: L = L_task + λ · L_cls. L_cls is a softmax over the whole vocabulary, target uniform over the node's direct
+  classes, on the step's candidate nodes (golds and uniform negatives, so unseen entities get it too). Labels come
+  from rdf:type only. λ and d_c are chosen by section 6 rule 1 on seed 0. That metric is over all golds, so it may pick
+  λ = 0 even where unseen golds improve; the unseen slices are always reported too.
+- *T1-clsq* adds a class query q_c (size d_c) and scores q·z + w·q_c·P_c z, w starting at 0. P_c is linear, so this is
+  (q + w·P_cᵀq_c)·z and the node vector stays size d.
+- *Control*: T1-cls with class labels shuffled between entities that have the same number of classes. A gain that
+  survives it is not about classes.
+- *Config*: `loss.class_weight` (λ), `node.class_dim` (d_c), `query.class_query` (T1-clsq on or off).
+- *Runs*: T1 and T1-cls, each with logQ on and off, two seeds. Compare within the same logQ setting. T1's run took about
+  5 minutes by its file timestamps. T1 has only seed 0 so far.
+- These are side arms, outside the 2×2. If T1-cls helps, V's taxonomy head uses the same map and loss.
+- *Left out*: rdf:type edges in the GNN (31 class nodes would have over 5,000 members, attached to 57.7% of
+  entities); the parent map, since only 6.3% of unmentioned unseen golds have every class under 50 other members;
+  HGT-style per-type weights (33 shape-level types) and class-conditioned weights.
+
+Fusion Loss Arms:
+
+| Arm | Definition |
+|---|---|
+| No Loss | Simply concatenate / add / pool |
+| Weighting/Attention | Learn weights/attention scores for averaging over views |
+| Contrastive Learning | Align features from different views by maximizing positive pairs and minimizing negative pairs. Cross-attention to combine views or self-attention to correct multiview feature maps |
+| Decision Fusion | Combine outputs from multiple views to make a unified decision, and usually merges predictions, scores, or losses at a higher level, as per Section 4.2 of [2]. Each view processes its own embedding, and the outputs are combined either unweighted or with static or dynamic weights |
+| Hybrid Fusion | Feature fusion and decision fusion combined at different stages of the learning process. Early: integrate features at an initial stage (contrastive or attention alignment). Late: combine view outputs afterwards (filtering, summing or concatenating), as per Section 4.3 of [2] |
+
+Run No Loss first, then Weighting/Attention. Contrastive Learning is a weighted add-on to the better of those two: it
+gave small or mixed gains in KGRec and SMiLE. The floor rule is section 6, rule 9.
+
+Task Loss Arms:
+
+| Arm | Definition |
+|---|---|
+| Standard InfoNCE/In-Batch Negatives | As trained now: the batch's golds plus 4,096 uniform negatives per step. These are CLIP-style in-batch negatives, not mined for hardness |
+| Taxonomic Hard Negatives | Siblings, meaning entities sharing the gold's smallest direct class; cousins (sharing a parent class) come after. Two versions: *all* siblings, and *seen-only* siblings (`train_golds` > 0). KG-valid alternates of the gold are masked (section 5.1). If logQ is on, `log_q` must include the sibling sampler |
+
+Why two sibling versions: 50.5% of T1's wrong nodes ranked above its last found gold share a class with a gold, against
+5.1% of the wrong top-20 nodes around missed unseen golds, and 57.7% of sampled siblings of training golds are unseen.
+97.8% of sampled training golds have a seen sibling in their smallest class, and 75.0% have at least 8. Read both
+versions on the unseen slices.
+
+Post-Processing:
+Reranking seeds by ontology validity is not built. Tested offline on the validation subset with the gold predicates given, a
+class filter moves Recall@20 from 0.616 to 0.618 for T1 and from 0.453 to 0.458 for B1. Requiring a class pair seen
+with a named gold drops T1 to 0.556.
 
 The core result is the 2×2 of {T1, I-K, V, VI}. V-cat is the only arm allowed a larger node vector; it
 shows what the single fused vector gives up.
@@ -207,6 +264,12 @@ a stated reading. Each is computed per question and then averaged over questions
   Recall@1 is 0.247. Compare F1 between arms at one k, never across k.
 - **A gold outside the candidate set is a miss.** It stays in the denominator.
 - **B1** returns a set of its own size. Report F1 on that set next to its F1@k.
+- **Answer or valid alternate** *(side metric, never used to select)*: AnswerAlt@k is 1 if the answer, or an alternate
+  answer, is in the top k. An alternate is a pool entity, not itself a gold, that satisfies every supporting fact
+  containing the answer with the other golds held fixed; facts with a literal value are ignored. Report it
+  for questions with 0, 1 to 50, and more than 50 alternates, because with many alternates it is easy to hit. On the
+  validation subset 42.8% of answers have at least one, so plain answer recall counts valid answers as misses. A
+  `build_alternates.py` (not written) would store them.
 
 ### 5.2 Per role and per slice
 
@@ -225,6 +288,8 @@ The average runs over the questions that have a gold in the slice. F1 is reporte
 - **Diagnostics for multi-intent and multi-view arms**: share of golds supplied by each intent
   (collapse); mutual information between intent and predicate; entropy of the view gates; probe gap
   (how much better a view head predicts its own view than another).
+- **Diagnostic for T1-clsq**: share of unseen golds with a class in the question's top-50 classes under q_c. Untrained
+  class prototypes reach 44.0% for unmentioned unseen golds, and those 50 classes hold 4.2% of the pool.
 - **Downstream check, later**: expand the top *n* seeds by one hop and report the share of supporting
   facts reached, against B1's seeds.
 
@@ -249,6 +314,12 @@ Fix these before the first trained arm produces a number.
    sub-slices on all 40,000 validation rows.
 7. **Variants.** Read `sub_one` before `sub_all`: 85.6% of `sub_all` test questions have no named gold
    left and many are unanswerable as written.
+8. **Class head.** Read T1-cls against T1 on unmentioned unseen Recall@20, named Recall@20 and all-golds Hits@1. In JOIE,
+   two of the three scorers gained Hits@10 but lost Hits@1 on YAGO26K-906, so recall alone can mislead. It counts as
+   helping only if unmentioned unseen Recall@20 gains more than the two-seed gap and its paired interval excludes 0,
+   while named Recall@20 and Hits@1 do not drop by more than the two-seed gap.
+9. **Fusion floor.** A fusion arm that falls below T1 on named Recall@20 by more than the two-seed gap is a failure. In
+   MultiKE without seed pairs, the fused vector scored 58.46 Hits@1 on DBP-YG against 83.60 for the name view alone.
 
 ## 7. Build order
 
@@ -259,6 +330,7 @@ Each step adds one piece, and each has a check that tells you the piece works be
 | 1 | B0 | `evaluate.py` | Per-gold table: with a 100-node list on all test rows, the share of gold slots with `rank` ≤ 100 is 23.6% named, 66.9% hinted, 25.3% unmentioned, 14.6% answer (printed by `build_entities.py`). Metrics: a ranking that lists each question's golds first gives Hits@k = 1, MRR = 1, exactly the ceilings in section 5.1, and Hits@1 = 1 for every role |
 | 2 | T0 | `encode.py`, `rank.py` | Named golds rank high; no reference number exists yet |
 | 3 | T1 | `train.py` | Rankings before the first update equal T0's; training on 100 questions and evaluating on the same 100 approaches 100% recall |
+| 3b | T1-cls, T1-clsq | class table, class map and class loss; needs no GNN | λ = 0 and w = 0 reproduces T1's rankings; step 0 equals T0; the class labels come from rdf:type only |
 | 4 | I-K | multi-intent query encoder | K = 1 reproduces T1 |
 | 5 | V, V-loo | fused node encoder | `views: [text]` reproduces T1 |
 | 6 | VI, VI-lin, V-cat, VI-pred | view gates, fusion forms, predicate loss | `predicate_weight: 0` reproduces VI |
@@ -284,7 +356,7 @@ off must reproduce the arm it was added to.
 | E0.1 | Benchmark entities and supporting facts found in the filtered KG | Done: 100% of both | |
 | E0.2 | Are the golds of one question spread out in text space? | Open | the cache |
 | E0.3 | Floors: B0 and T0 per role | Open | build steps 1 and 2 |
-| E0.4 | What each view can reach among unmentioned golds | Open | CPU only |
+| E0.4 | What each view can reach among unmentioned golds | Done 2026-11-22 (read-only probe, unmentioned unseen golds of the validation subset; the KG includes the supporting facts): within 1 hop of B1's top-1 links 61.8% (control 0.9%, median 342 candidates); taxonomy 40.4% (control 12.4%); predicted schema signature 93.7% (control 55%) | |
 | E0.5 | Status quo: B1 on a 2,000-question test sample | Open | the B1 adapter |
 | E0.6 | Role-tagger audit, including named-by-alias slots | Open | a blind reader |
 
@@ -299,3 +371,10 @@ off must reproduce the arm it was added to.
 - B1 adapter: GFM-RAG's ColBERT linker returns index strings keyed by mention, not entity IDs. The
   proposed adapter design is in `docs/b1-adapter-plan.md` (2026-11-15).
 - Variants for the training split are not built; they are needed only if an arm trains on them.
+- Class head: whether to weight classes by frequency (the largest has 50,106 members), and the values of λ and d_c.
+- `build_alternates.py` is needed for AnswerAlt@k and for masking sibling negatives.
+
+
+## Bibliography
+[1] [2103.08115](https://arxiv.org/abs/2103.08115)
+[2] [2025/1197](https://doi.org/10.24963/ijcai.2025/1197)

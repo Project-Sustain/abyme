@@ -16,6 +16,7 @@ class ResidualTrainer():
             train_data,
             eval_data,
             inputs,
+            classes=None,
             **kwargs
     ) -> None:
         self.cfg = cfg
@@ -28,6 +29,11 @@ class ResidualTrainer():
         self.eval_data = eval_data
         self.inputs = inputs
         self.B, self.k, self.tau = cfg.hyperparams.B, cfg.hyperparams.k, cfg.hyperparams.tau
+        
+        self.lam = cfg.loss.class_weight if cfg.loss.class_weight is not None else 0
+        if classes is not None:
+            self.classes = classes
+            self.n_classes = cfg.model.n_classes
 
         self.query_ids = pd.read_csv('cache/query_ids.csv', index_col=0, dtype={"id": str})
         entity_ids = pd.read_csv('cache/entity_ids.csv', index_col=0)
@@ -40,6 +46,8 @@ class ResidualTrainer():
         optimizer = self.optimizer
         B, k, tau = self.B, self.k, self.tau
 
+        if self.lam > 0:
+            classes = self.classes.to(device)
         model = self.model.to(device)
 
         query_rows, gold_lists = self.read_queries(split="train", split_path=self.train_data)
@@ -88,7 +96,15 @@ class ResidualTrainer():
                 # Cross entropy with a soft target that is uniform over the golds
                 pos_mask = (cand[None, :, None] == gb[:, None, :]).any(-1)
                 target = pos_mask.float() / pos_mask.sum(1, keepdim=True)
-                loss = F.cross_entropy(logits.float(), target)
+                loss_task = F.cross_entropy(logits.float(), target)
+                loss = loss_task
+
+                # Class-wise cross entropy
+                if self.lam > 0:
+                    T = torch.zeros(len(cand), self.n_classes+1, device=device).scatter_(1, classes[cand], 1.0)[:, :-1]
+                    has = T.sum(1) > 0
+                    loss_class = F.cross_entropy(model.class_logits(e[has]), T[has] / T[has].sum(1, keepdim=True))
+                    loss = loss + self.lam * loss_class
 
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
@@ -97,17 +113,19 @@ class ResidualTrainer():
 
                 iter = iter + 1
                 if iter % 50 == 0:
-                    print(iter, f"loss {loss.item():.4f}  grad-norm {gnorm.item():.3f}")
+                    task_str = f"{loss_task.item():.4f}"
+                    class_str = f"{loss_class.item():.4f}" if self.lam > 0 else "NA"
+                    print(iter, f"Task Loss: {task_str}", f"Class Loss: {class_str}", f"grad-norm: {gnorm.item():.3f}")
             with torch.no_grad():
                 self.validate(model, val_G, val_Q, E, epoch)
 
     def validate(self, model, G, Q, E, epoch):
         model.eval()
-        Z = model.entity_net(E)
+        Z = model.encode_nodes(self.inputs)
 
         cum_recall = 0.0
         for s in tqdm(range(0, len(Q), self.B)):
-            q = model.query_net(Q[s:s+self.B].to(device=self.device))
+            q = model.encode_queries(Q[s:s+self.B].to(device=self.device)).squeeze(1)
 
             top_k = (q @ Z.T).topk(20, dim=1).indices
             g = G[s:s+self.B].to(self.device)
@@ -139,5 +157,4 @@ class ResidualTrainer():
         dropped = sum(g["entity"] not in known for golds in qa["golds"] for g in golds)
         print(f"{split}: skipped {dropped} gold slots with no entity vector")
         gold_lists = [torch.tensor(sorted({self.row_of[g["entity"]] for g in golds if g["entity"] in known})) for golds in qa["golds"]]
-        # gold_lists = [torch.tensor(sorted({self.row_of[g["entity"]] for g in golds})) for golds in qa["golds"]]
         return query_rows, gold_lists

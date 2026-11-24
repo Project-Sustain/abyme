@@ -8,7 +8,7 @@ seed: 0
 budget: 50
 node:  {views: [text], fusion: none}
 query: {intents: 1, view_gates: false}
-loss:  {predicate_weight: 0.0, logq: true}
+loss:  {predicate_weight: 0.0, logq: true, class_weight: 0.0, class_shuffle: false}
 device: cuda
 epochs: 10
 hyperparams: {B: 512, k: 4096, tau: 0.05}   # batch size, uniform negatives per step, softmax temperature
@@ -36,6 +36,7 @@ slices:
   answer: role == "answer"
   popular: popular
   unseen: train_golds == 0
+  unmentioned_unseen: role == "unmentioned" and train_golds == 0
   homonym: homonyms > 0
   hop1: hops == 1
   hop2: hops == 2
@@ -43,6 +44,7 @@ slices:
   unconnected: hops.isna()
 
 # Paths
+kg_path: data/version_4.5/data/
 entities_path: data/version_4.5/qa/entities.tsv
 qa_path: data/version_4.5/qa/${split}.jsonl
 rankings_path: ${hydra:runtime.output_dir}/rankings/${split}.${variant}.jsonl
