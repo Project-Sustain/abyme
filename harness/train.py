@@ -23,10 +23,16 @@ def main(cfg: DictConfig) -> None:
         if OmegaConf.select(cfg, "loss.class_shuffle"):
             shuffle_classes(cfg, Y, vocab)
 
+    inputs = load_node_inputs(cfg)
+    if "graph" in inputs:
+        data = inputs["graph"].data
+        with open_dict(cfg):
+            cfg.model.n_nodes = data["entity"].num_nodes
+            cfg.model.n_relations = len(data.edge_types)
+
     model = hydra.utils.instantiate(cfg.model)
     optimizer = hydra.utils.instantiate(cfg.optimizer, params=model.parameters())
     # train_loader = hydra.utils.instantiate(cfg.train_loader)
-    inputs = load_node_inputs(cfg)
 
     ResidualTrainer(cfg, model, optimizer, cfg.train_data, cfg.eval_data, inputs, classes=Y).train()
 

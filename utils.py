@@ -1,7 +1,10 @@
 import torch
+import torch_geometric.transforms as T
 import numpy as np
 import pandas as pd
 
+from torch_geometric.data import HeteroData
+from torch_geometric.loader import NeighborLoader
 from collections import defaultdict, Counter
 
 VIEWS = {}
@@ -14,6 +17,26 @@ def view(name):
 @view("text")
 def load_text(cfg):
     return torch.from_numpy(np.load("cache/entity_embeddings.npy")).float()
+
+@view("graph")
+def load_graph(cfg):
+    ids = pd.read_csv("cache/entity_ids.csv", index_col=0)["entity"].tolist()
+    row = {e: i for i, e in enumerate(ids)}
+    triples = []
+    for ttl in ("yago-facts.ttl", "yago-beyond-wikipedia.ttl"):
+        for line in open(f"{cfg.kg_path}/{ttl}", encoding="utf-8"):
+            p = line.split("\t")
+            if len(p) == 4 and p[1] != "rdf:type" and p[0] in row and p[2] in row:
+                triples.append((row[p[0]], p[1], row[p[2]]))
+    df = pd.DataFrame(triples, columns=["s", "p", "o"]).drop_duplicates()
+
+    data = HeteroData()
+    data["entity"].num_nodes = len(ids)
+    for p, g in df.groupby("p"):
+        data["entity", p, "entity"].edge_index = torch.from_numpy(np.stack([g.s.values, g.o.values]))
+
+    data = T.ToUndirected(merge=False)(data)
+    return NeighborLoader(data, num_neighbors=list(cfg.graph.fanout), input_nodes=("entity", None), batch_size=cfg.graph.batch_size, shuffle=False, subgraph_type="directional")
 
 def load_node_inputs(cfg):
     '''

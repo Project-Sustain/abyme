@@ -37,17 +37,21 @@ def rank_model(cfg, Q, entity_ids, questions):
     model.eval()
 
     inputs = load_node_inputs(cfg) # Retrieve the per-entity information we need for a given run
-    inputs = {view: x.to(cfg.device) for view, x in inputs.items()} # Put the inputs on-device before anything else
-    xE = model.encode_nodes(inputs) # Those representations are handed over to the model to unpack
+    inputs = {view: x.to(cfg.device) if torch.is_tensor(x) else x for view, x in inputs.items()} # Put the inputs on-device before anything else
+    if "graph" in inputs:
+        assert checkpoint["cfg"]["model"]["n_nodes"] == inputs["graph"].data["entity"].num_nodes
 
-    nodes = []
-    torch.inference_mode()
-    for chunk in range(0, len(Q), 256): # Evaluate 256 queries at a time
-        b = Q[chunk:chunk+256].to(cfg.device, xE.dtype)
-        xQ = model.encode_queries(b)
+    with torch.inference_mode():
+        torch.manual_seed(cfg.seed)
 
-        idx = torch.topk(xQ[:,0].to(xE.device, xE.dtype) @ xE.T, cfg.budget, dim=1).indices
-        nodes += [[entity_ids[j] for j in row] for row in idx.tolist()]
+        xE = model.encode_nodes(inputs) # Those representations are handed over to the model to unpack
+        nodes = []
+        for chunk in range(0, len(Q), 256): # Evaluate 256 queries at a time
+            b = Q[chunk:chunk+256].to(cfg.device, xE.dtype)
+            xQ = model.encode_queries(b)
+
+            idx = torch.topk(xQ[:,0].to(xE.device, xE.dtype) @ xE.T, cfg.budget, dim=1).indices
+            nodes += [[entity_ids[j] for j in row] for row in idx.tolist()]
     return nodes
 
 def rank_text_only(cfg, Q, entity_ids, questions):

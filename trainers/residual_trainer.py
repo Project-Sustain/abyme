@@ -54,8 +54,7 @@ class ResidualTrainer():
         G = torch.nn.utils.rnn.pad_sequence(gold_lists, batch_first=True, padding_value=-1)
 
         Q = torch.from_numpy(np.load("cache/query_embeddings.npy", mmap_mode="r")[query_rows]).float()
-        self.inputs = {view: x.to(device) for view, x in self.inputs.items()}
-        E = self.inputs["text"]
+        self.inputs = {view: x.to(device) if torch.is_tensor(x) else x for view, x in self.inputs.items()}
 
         val_query_rows, val_gold_lists = self.read_queries(split="validation", split_path=self.eval_data)
 
@@ -63,14 +62,14 @@ class ResidualTrainer():
         val_Q = torch.from_numpy(np.load("cache/query_embeddings.npy", mmap_mode="r")[val_query_rows]).float()
 
         n = len(Q)
-        N = len(E)
+        N = len(self.row_of)
 
         if self.cfg.loss.logq: 
             c = torch.bincount(G[G >= 0], minlength=N).double()
             log_q = torch.log1p(-(1 - c / n) ** B * (1 - 1 / N) ** k).float().to(device)   # (N,)
 
         with torch.no_grad():
-            self.validate(model, val_G, val_Q, E, epoch=-1)    # step 0: should match T0
+            self.validate(model, val_G, val_Q, epoch=-1)    # step 0: should match T0
 
         for epoch in range(self.cfg.epochs): 
             print(f"EPOCH: {epoch}/{self.cfg.epochs}")
@@ -117,11 +116,13 @@ class ResidualTrainer():
                     class_str = f"{loss_class.item():.4f}" if self.lam > 0 else "NA"
                     print(iter, f"Task Loss: {task_str}", f"Class Loss: {class_str}", f"grad-norm: {gnorm.item():.3f}")
             with torch.no_grad():
-                self.validate(model, val_G, val_Q, E, epoch)
+                self.validate(model, val_G, val_Q, epoch)
 
-    def validate(self, model, G, Q, E, epoch):
+    def validate(self, model, G, Q, epoch):
         model.eval()
-        Z = model.encode_nodes(self.inputs)
+        with torch.random.fork_rng():
+            torch.manual_seed(self.cfg.seed)
+            Z = model.encode_nodes(self.inputs)
 
         cum_recall = 0.0
         for s in tqdm(range(0, len(Q), self.B)):
