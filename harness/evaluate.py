@@ -73,7 +73,9 @@ def score_hops(entities, qa, ranks, names, hub_degree, graph=None, cap=4):
         Undirected KG hops from each seed to the question's nearest gold (0 if the seed is a gold)
         seedhops@k: mean over the first k seeds, where cap stands for "cap or more, or unreachable"
         seedfar@k: share of the first k seeds at cap
-        seedhops_nohub@k, seedfar_nohub@k: the same without paths through nodes of degree > hub_degree
+        wronghops@k: mean over the non-gold seeds among the first k (seedhops@k = (1 - precision@k) * wronghops@k);
+            NaN when there are none, so the mean runs over questions with at least one wrong seed
+        seedhops_nohub@k, seedfar_nohub@k, wronghops_nohub@k: the same without paths through nodes of degree > hub_degree
         An empty list scores as all far. Returns one row per question, one column per metric
     '''
     parsed = [(name, *name.partition("@")[::2]) for name in names]
@@ -87,7 +89,8 @@ def score_hops(entities, qa, ranks, names, hub_degree, graph=None, cap=4):
     for suffix, hub in (("", 0), ("_nohub", hub_degree)):
         flat_hops = nearest_gold_hops(indptr, indices, *flat(golds), seed_rows, seed_ptr, cap, hub)
         hops[suffix] = [flat_hops[a:b] for a, b in zip(seed_ptr, seed_ptr[1:])]
-    fns = {"seedhops": lambda h: h.mean() if len(h) else float(cap), "seedfar": lambda h: (h == cap).mean() if len(h) else 1.0}
+    fns = {"seedhops": lambda h: h.mean() if len(h) else float(cap), "seedfar": lambda h: (h == cap).mean() if len(h) else 1.0,
+           "wronghops": lambda h: h[h > 0].mean() if (h > 0).any() else np.nan}   # only a gold is 0 hops from a gold
     out = {}
     for name, base, k in parsed:
         fn, nohub, _ = base.partition("_nohub")

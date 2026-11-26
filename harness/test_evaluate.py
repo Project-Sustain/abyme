@@ -54,12 +54,15 @@ assert h.index.tolist() == ["1", "2", "3"]
 assert h.loc["1"].tolist() == [0, (0 + 1 + 3 + 4 + 4) / 5, 2 / 5], h   # E is 4 hops away, G unreachable
 assert h.loc["2"].tolist() == [4, 4, 1], h                             # empty list
 assert h.loc["3"].tolist() == [2, 2, 0], h                             # nearest of two golds
+w = score_hops(ents, hq, hr, ["wronghops@1", "wronghops@5"], hub_degree=10, graph=path[:2])
+assert np.isnan(w.loc["1", "wronghops@1"]) and w.loc["1", "wronghops@5"] == (1 + 3 + 4 + 4) / 4, w   # golds left out
+assert w.loc["2"].isna().all() and w.loc["3"].tolist() == [2, 2], w                                  # empty list: NaN
 
 # star A-B, B-C, B-D, B-E: B is a hub (degree 4), so A-B is 1 hop but A-C is blocked without hubs
 star = csr(7, [(1, 0), (1, 2), (1, 3), (1, 4)])
-n = ["seedhops@3", "seedhops_nohub@3", "seedfar_nohub@3"]
+n = ["seedhops@3", "seedhops_nohub@3", "seedfar_nohub@3", "wronghops_nohub@3"]
 h = score_hops(ents, hq[:1], pd.DataFrame({"id": ["1"], "nodes": [list("BCA")]}), n, hub_degree=3, graph=star[:2])
-assert h.loc["1"].tolist() == [(1 + 2 + 0) / 3, (1 + 4 + 0) / 3, 1 / 3], h
+assert h.loc["1"].tolist() == [(1 + 2 + 0) / 3, (1 + 4 + 0) / 3, 1 / 3, (1 + 4) / 2], h
 
 # numba BFS against a plain one, with and without the hub rule
 rng = np.random.default_rng(0)

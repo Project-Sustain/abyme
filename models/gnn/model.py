@@ -1,7 +1,8 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch_geometric.nn import RGCNConv, FastRGCNConv, HGTConv, MessagePassing
+from torch_geometric.nn import RGCNConv, FastRGCNConv, HGTConv, HeteroLinear, MessagePassing
+from torch_geometric.utils import softmax
 
 # Toy example to get my bearings with MessagePassing
 class BasicGNN(MessagePassing):
@@ -62,5 +63,61 @@ class RelGCN(nn.Module):
         for i, conv in enumerate(self.convs):
             x = conv(x, h.edge_index, h.edge_type)
             x = F.gelu(x) if i < len(self.convs) - 1 else x
+            
+        return F.normalize(x[:sub["entity"].batch_size], dim=-1)
+
+class EdgeHGTConv(MessagePassing):
+    def __init__(self, d, n_relations, heads=4):
+        super().__init__(aggr="add", node_dim=0)
+        self.H, self.D = heads, d // heads
+        
+        self.kqv = nn.Linear(d, 3*d) # Working purely off of <"entity", predicate, "entity">, so only one K/Q/V
+        self.k_rel = HeteroLinear(d, d, n_relations, is_sorted=True, bias=False)
+        self.v_rel = HeteroLinear(d, d, n_relations, is_sorted=True, bias=False)
+        self.mu = nn.Parameter(torch.ones(n_relations, heads))
+        self.out = nn.Linear(d, d)
+        self.skip = nn.Parameter(torch.ones(()))
+
+    def forward(self, x, edge_index, edge_type):
+        k, q, v = self.kqv(x).chunk(3, dim=-1)
+        out = self.propagate(edge_index, k=k, q=q, v=v, edge_type=edge_type)
+        a = self.skip.sigmoid()
+        return a * self.out(F.gelu(out)) + (1-a) * x
+
+    def message(self, k_j, q_i, v_j, edge_type, index, ptr, size_i):
+        H, D = self.H, self.D
+        k = self.k_rel(k_j, edge_type).view(-1, H, D)
+        v = self.v_rel(v_j, edge_type).view(-1, H, D)
+        alpha = (q_i.view(-1, H, D) * k).sum(-1) * self.mu[edge_type] / D ** 0.5
+        alpha = softmax(alpha, index, ptr, size_i)
+        return (v * alpha.unsqueeze(-1)).view(-1, H * D)
+
+class RelHGT(nn.Module):
+    def __init__(self, n_nodes, n_relations, d_q=1024, d=256, hidden=1024, layers=2, seed=0, heads=4):
+        super().__init__()
+
+        g = torch.Generator().manual_seed(seed)
+        self.register_buffer("x0", torch.rand(n_nodes, d, generator=g) * 2 - 1, persistent=False)
+
+        # (in_channels, out_channels, metadata, heads)
+        self.convs = nn.ModuleList(EdgeHGTConv(d, n_relations, heads) for _ in range(layers))
+        self.query_net = nn.Sequential(nn.Linear(d_q, hidden), nn.GELU(), nn.Linear(hidden, d))
+
+    def encode_queries(self, Q):
+        return F.normalize(self.query_net(Q), dim=-1)[:, None]
+
+    def encode_nodes(self, inputs, rows=None):
+        loader = inputs["graph"]
+
+        if rows is not None:                                  # one training step: one subgraph around the candidates
+            return self.embed(loader(rows.cpu()))
+        return torch.cat([self.embed(b) for b in loader])
+
+    def embed(self, sub):
+        h = sub.to_homogeneous().to(self.x0.device) # Preserves n_id, edge_type order
+        x = self.x0[h.n_id]
+        
+        for _, conv in enumerate(self.convs):
+            x = conv(x, h.edge_index, h.edge_type)
             
         return F.normalize(x[:sub["entity"].batch_size], dim=-1)

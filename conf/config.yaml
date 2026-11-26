@@ -24,7 +24,9 @@ metrics: [hits@1, hits@5, hits@10, hits@20, recall@1, recall@5, recall@10, recal
           f1@1, f1@5, f1@10, f1@20, setf1, mrr]
 hop_metrics: [seedhops@1, seedhops@5, seedhops@10, seedhops@20, seedfar@1, seedfar@5, seedfar@10, seedfar@20,
               seedhops_nohub@1, seedhops_nohub@5, seedhops_nohub@10, seedhops_nohub@20,
-              seedfar_nohub@1, seedfar_nohub@5, seedfar_nohub@10, seedfar_nohub@20]
+              seedfar_nohub@1, seedfar_nohub@5, seedfar_nohub@10, seedfar_nohub@20,
+              wronghops@1, wronghops@5, wronghops@10, wronghops@20,
+              wronghops_nohub@1, wronghops_nohub@5, wronghops_nohub@10, wronghops_nohub@20]
 hub_degree: 5000   # *_nohub: paths may end at, but not pass through, nodes with more neighbours than this (golds excepted)
 slice_metrics: [hits@1, hits@5, hits@10, hits@20, recall@1, recall@5, recall@10, recall@20, mrr]
 select: recall@20

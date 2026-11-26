@@ -1,0 +1,6 @@
+# @package _global_
+name: G-HGT
+
+node: {views: [graph]}
+graph: {fanout: [5, 5], batch_size: 8192}
+model: {_target_: models.gnn.model.RelHGT, d: 256, hidden: 1024}
