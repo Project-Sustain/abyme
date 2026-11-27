@@ -2,10 +2,11 @@ import torch
 import torch_geometric.transforms as T
 import numpy as np
 import pandas as pd
+import polars as pl
 
 from torch_geometric.data import HeteroData
 from torch_geometric.loader import NeighborLoader
-from collections import defaultdict, Counter
+from collections import defaultdict, Counter, deque
 
 VIEWS = {}
 def view(name):
@@ -20,23 +21,54 @@ def load_text(cfg):
 
 @view("graph")
 def load_graph(cfg):
-    ids = pd.read_csv("cache/entity_ids.csv", index_col=0)["entity"].tolist()
-    row = {e: i for i, e in enumerate(ids)}
-    triples = []
-    for ttl in ("yago-facts.ttl", "yago-beyond-wikipedia.ttl"):
-        for line in open(f"{cfg.kg_path}/{ttl}", encoding="utf-8"):
-            p = line.split("\t")
-            if len(p) == 4 and p[1] != "rdf:type" and p[0] in row and p[2] in row:
-                triples.append((row[p[0]], p[1], row[p[2]]))
-    df = pd.DataFrame(triples, columns=["s", "p", "o"]).drop_duplicates()
+    ids = pl.read_csv("cache/entity_ids.csv").rename({"": "row"}).lazy()
+    facts = (pl.concat([ttl(cfg, "yago-facts.ttl"), ttl(cfg, "yago-beyond-wikipedia.ttl")])
+             .filter(pl.col("p") != "rdf:type")
+             .join(ids, left_on="s", right_on="entity", maintain_orders="left").rename({"row": "src"})
+             .join(ids, left_on="o", right_on="entity", maintain_orders="left").rename({"row": "dst"})
+             .select("src", "p", "dst")
+             .unique(maintain_order=True)
+             .sort("p", maintain_order=True).collect())
 
     data = HeteroData()
-    data["entity"].num_nodes = len(ids)
-    for p, g in df.groupby("p"):
-        data["entity", p, "entity"].edge_index = torch.from_numpy(np.stack([g.s.values, g.o.values]))
-
+    data["entity"].num_nodes = ids.select(pl.len()).collect().item()
+    for (p,), g in facts.partition_by("p", maintain_order=True, as_dict=True).items():
+        data["entity", p, "entity"].edge_index = torch.from_numpy(g.select("src", "dst").to_numpy().T.copy())
     data = T.ToUndirected(merge=False)(data)
     return NeighborLoader(data, num_neighbors=list(cfg.graph.fanout), input_nodes=("entity", None), batch_size=cfg.graph.batch_size, shuffle=False, subgraph_type="directional")
+
+@view("tbox")
+def load_tbox(cfg):
+    ids = pl.read_csv("cache/entity_ids.csv").rename({"": "row"})
+    types = (pl.concat([ttl(cfg, "yago-facts.ttl"), ttl(cfg, "yago-beyond-wikipedia.ttl")]) \
+             .filter(pl.col("p") == "rdf:type").select(entity="s", cls="o").unique().collect())
+    parents = (ttl(cfg, "yago-taxonomy.ttl").filter(pl.col("p") == "rdfs:subClassOf") \
+               .select(child="s", parent="o").collect())
+
+    frontier = types.select("cls").unique().with_columns(ancestor=pl.col("cls"), depth=pl.lit(0))
+    anc = frontier
+    while frontier.height:
+        frontier = (frontier.join(parents, left_on="ancestor", right_on="child")
+                    .select("cls", ancestor="parent", depth=pl.col("depth") + 1)
+                    .unique(["cls", "ancestor"])
+                    .join(anc, on=["cls", "ancestor"], how="anti"))
+        anc = pl.concat([anc, frontier])
+
+    tokens = (ids.join(types, on="entity").join(anc, on="cls")
+              .filter(~pl.col("ancestor").is_in(cfg.top))
+              .group_by("row", "ancestor").agg(pl.col("depth").min()))
+    vocab = tokens.select("ancestor").unique().sort("ancestor").with_row_index("col")
+
+    long = (tokens.join(vocab, on="ancestor").sort("row", "depth", "col")
+            .with_columns(pos=pl.int_range(pl.len()).over("row")))
+    r, p = long["row"].to_numpy(), long["pos"].to_numpy()
+    tok = np.full((ids.height, p.max() + 1), vocab.height, np.int32)
+    depth = np.zeros(tok.shape, np.uint8)
+    tok[r, p], depth[r, p] = long["col"].to_numpy(), long["depth"].to_numpy()
+    return torch.from_numpy(tok), torch.from_numpy(depth), vocab.height
+
+def ttl(cfg, name):
+    return pl.scan_csv(f"{cfg.kg_path}/{name}", separator="\t", has_header=False, quote_char=None, comment_prefix="@prefix", schema={"s": pl.String, "p": pl.String, "o": pl.String, "dot": pl.String})
 
 def load_node_inputs(cfg):
     '''
