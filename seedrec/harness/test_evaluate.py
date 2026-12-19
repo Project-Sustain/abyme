@@ -1,4 +1,4 @@
-# run from seedrec/: ../envs/seedrec/bin/python -B -m harness.test_evaluate
+# run from seedrec/: ../../envs/seedrec/bin/python -B -m harness.test_evaluate
 import pandas as pd
 import numpy as np
 from harness.evaluate import create_golds_table, score, score_hops, select_rows, validate_rankings

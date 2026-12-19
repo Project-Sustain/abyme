@@ -30,11 +30,17 @@ def main(cfg: DictConfig) -> None:
             cfg.model.n_nodes = data["entity"].num_nodes
             cfg.model.n_relations = len(data.edge_types)
 
+    if "tbox" in inputs:
+        data = inputs["tbox"]
+        with open_dict(cfg):
+            cfg.model.n_classes = data[3]
+            cfg.model.n_depths = data[4]
+
     model = hydra.utils.instantiate(cfg.model)
     optimizer = hydra.utils.instantiate(cfg.optimizer, params=model.parameters())
     # train_loader = hydra.utils.instantiate(cfg.train_loader)
 
-    ResidualTrainer(cfg, model, optimizer, cfg.train_data, cfg.eval_data, inputs, classes=Y).train()
+    ResidualTrainer(cfg, model, optimizer, cfg.train_data, cfg.eval_data, inputs, classes=data[0], pairs=data[2]).train()
 
 if __name__ == "__main__":
     main()

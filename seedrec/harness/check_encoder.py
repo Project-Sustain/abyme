@@ -10,7 +10,7 @@ from harness.encode import load_encoder
 N = 5   # cache rows 0..4 are the first train questions (cache order: train, test, validation)
 
 def main():
-    with open("data/version_4.5/qa/train.jsonl") as f:
+    with open("../data/version_4.5/qa/train.jsonl") as f:
         rows = [json.loads(line) for line in islice(f, N)]
     texts = [r["question"] for r in rows]
     ids = pd.read_csv("cache/query_ids.csv", index_col=0)["id"].astype(str).tolist()[:N]

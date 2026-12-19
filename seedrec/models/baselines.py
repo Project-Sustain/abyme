@@ -1,6 +1,6 @@
 import pandas as pd
 
-entities_path = "/s/chopin/f/proj/fineET/fturner/seedrec/data/version_4.5/qa"
+entities_path = "/s/chopin/f/proj/fineET/fturner/abyme/data/version_4.5/qa"
 
 popular_ents = pd.read_csv(entities_path + "/entities.tsv", delimiter='\t')
 popular_ents = popular_ents["entity"].iloc[0:50].to_list()

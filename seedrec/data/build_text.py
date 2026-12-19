@@ -1,6 +1,6 @@
 """Build text_entities.tsv: one row per pool entity with its English label, comment and alternate names.
 
-    cd seedrec && ../envs/seedrec/bin/python -m data.build_text
+    cd seedrec && ../../envs/seedrec/bin/python -m data.build_text
 
 Reads version_4.5/data/yago-facts.ttl and yago-beyond-wikipedia.ttl, and the entity column of
 version_4.5/qa/entities.tsv (the pool). Writes version_4.5/data/text_entities.tsv: entity, label, comment,
@@ -12,7 +12,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).parent.parent.parent / "data"
 KG = ROOT / "version_4.5" / "data"
 POOL = ROOT / "version_4.5" / "qa" / "entities.tsv"
 OUT = KG / "text_entities.tsv"

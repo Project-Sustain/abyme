@@ -2,6 +2,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from models.tbox.modules import BoxDecoder, CenterSigmoidBoxTensor
+from models.tbox.box_wrapper import log1mexp
+
 class Residual(nn.Module):
     def __init__(self, d, hidden=1024) -> None:
         super().__init__()
@@ -53,3 +56,23 @@ class TwoTowerWithClasses(TwoTower):
         if self.class_query:
             q = q + self.w * (self.query_class(Q) @ self.class_projection.weight)    # Add a learned query-class residual w*P_C(T)q_c to q
         return q[:, None]
+
+class TwoTowerWithBoxes(TwoTower):
+    def __init__(self, d, hidden=1024, n_classes=None, box_dim=64, gumbel_beta=..., n_neg=512):
+        super().__init__(d, hidden)
+        with torch.random.fork_rng():   # same reason as TwoTowerWithClasses: lambda = 0 reproduces T1
+            self.box_proj = nn.Linear(d, 2 * box_dim)
+            self.class_boxes = BoxDecoder(n_classes + 1, box_dim, "CenterSigmoidBoxTensor",   # + 1: the pad row
+                                          use_gumbel_baysian=True, gumbel_beta=gumbel_beta)
+        self.n_neg = n_neg
+
+
+    def class_box_loss(self, z, pos):
+        """z: (B, d) node vectors; pos: (B, P) class ids, pad = n_classes; n_neg negative classes shared by the batch."""
+        pad = self.class_boxes.num_embeddings - 1
+        neg = torch.randint(pad, (self.n_neg,), device=z.device)
+        ids = torch.cat([pos, neg.expand(len(z), -1)], 1)                           # (B, P + K)
+        is_pos = torch.cat([pos != pad, torch.zeros(len(z), self.n_neg, dtype=torch.bool, device=z.device)], 1)
+        keep = is_pos | ~(ids[:, :, None] == pos[:, None, :]).any(-1)              # drop pads, and negatives that are really positives
+        lp = self.class_boxes.log_probs_for(self.class_boxes, CenterSigmoidBoxTensor.from_split(self.box_proj(z)), ids)
+        return torch.where(is_pos, -lp, -log1mexp(lp))[keep].mean()

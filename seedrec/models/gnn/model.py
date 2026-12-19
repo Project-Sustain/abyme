@@ -30,11 +30,6 @@ class BasicGNN(MessagePassing):
 
     Data Loading: Full-batch processes all N nodes, E edges every step. (E, d) tensor of messages per layer. (d = 1024 fp32), E*4KB >= 40GB per layer
         Use minibatching instead - for a given seed node, sample a bounded neighborhood around them, run GNN on that subgraph
-            NOTE: Does minibatch sampling have noticable effects on representaiton? Since we're cutting down to just the L-hop neighborhood, the full graph context isn't captured in message-passing per node
-            As such, the GNN embedding won't capture signals from the global structure of the graph.
-            Granted, it's already been emperically shown that GNNs categorically suffer from over-squashing and over-smoothing, even on multi-relational knowledge graphs ("Weisfeiler and Leman Go Relational", Barcelo et al., 2022), 
-            so this might be moot.
-        Start with sampling L-hop neighborhood excluding rdf:type edges to isolate the taxonomy from the rest of the graph, assumedly L > # GNN layers?
 '''
 
 class RelGCN(nn.Module):
@@ -65,6 +60,50 @@ class RelGCN(nn.Module):
             x = F.gelu(x) if i < len(self.convs) - 1 else x
             
         return F.normalize(x[:sub["entity"].batch_size], dim=-1)
+
+class RelGCNWithTBox(nn.Module):
+    def __init__(self, n_nodes, n_relations, n_classes, n_depths, d_q=1024, d=256, hidden=1024, layers=2, seed=0):
+        super().__init__()
+
+        with torch.random.fork_rng(): # Keeps RNG stable between TwoTower and TwoTowerWithClasses when using the same seed
+            self.class_emb = nn.EmbeddingBag(n_classes + 1, d, mode="sum", padding_idx=n_classes)
+            nn.init.zeros_(self.class_emb.weight)
+
+        self.depth_w = nn.Parameter(0.5 ** torch.arange(n_depths))
+
+        g = torch.Generator().manual_seed(seed)
+        self.register_buffer("x0", torch.rand(n_nodes, d, generator=g) * 2 - 1, persistent=False)
+        self.convs = nn.ModuleList(RGCNConv(d, d, n_relations) for _ in range(layers))
+        self.query_net = nn.Sequential(nn.Linear(d_q, hidden), nn.GELU(), nn.Linear(hidden, d))
+    
+    def encode_queries(self, Q):
+        return F.normalize(self.query_net(Q), dim=-1)[:, None]
+
+    def encode_nodes(self, inputs, rows=None):
+        loader = inputs["graph"]
+        class_embs = inputs["tbox"]
+        if rows is not None:                                  # one training step: one subgraph around the candidates
+            return self.embed(loader(rows.cpu()), class_embs)
+        return torch.cat([self.embed(b, class_embs) for b in loader])     # full pass, rows come back in entity_ids.csv order
+
+    def embed(self, sub, tbox):
+        h = sub.to_homogeneous() # Preserves n_id, edge_type order
+        tok, depth = tbox[0][h.n_id], tbox[1][h.n_id]
+        h, tok, depth = h.to(self.x0.device), tok.to(self.x0.device), depth.to(self.x0.device)
+
+        x = self.x0[h.n_id] + self.class_emb(tok.to(h.n_id.device),
+                                             per_sample_weights=self.depth_w[depth.to(h.n_id.device)])
+
+        for i, conv in enumerate(self.convs):
+            x = conv(x, h.edge_index, h.edge_type)
+            x = F.gelu(x) if i < len(self.convs) - 1 else x
+            
+        return F.normalize(x[:sub["entity"].batch_size], dim=-1)
+
+    def hierarchy_loss(self, pairs):
+        child, parent = pairs.T
+        log_p = self.class_boxes.get_pairwise_conditional_prob(parent, child)[:, 0]   # log P(parent | child); note the argument order
+        return -log_p.clamp_max(0.0).mean()
 
 class EdgeHGTConv(MessagePassing):
     def __init__(self, d, n_relations, heads=4):

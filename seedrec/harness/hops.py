@@ -3,7 +3,7 @@ import numpy as np
 from numba import njit, prange
 from scipy.sparse import coo_matrix
 
-KG = "data/version_4.5/data"
+KG = "../data/version_4.5/data"
 GRAPH_CACHE = "cache/graph.npz"
 
 

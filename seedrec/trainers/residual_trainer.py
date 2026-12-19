@@ -17,6 +17,7 @@ class ResidualTrainer():
             eval_data,
             inputs,
             classes=None,
+            pairs=None,
             **kwargs
     ) -> None:
         self.cfg = cfg
@@ -100,9 +101,12 @@ class ResidualTrainer():
 
                 # Class-wise cross entropy
                 if self.lam > 0:
-                    T = torch.zeros(len(cand), self.n_classes+1, device=device).scatter_(1, classes[cand], 1.0)[:, :-1]
-                    has = T.sum(1) > 0
-                    loss_class = F.cross_entropy(model.class_logits(e[has]), T[has] / T[has].sum(1, keepdim=True))
+                    # T = torch.zeros(len(cand), self.n_classes+1, device=device).scatter_(1, classes[cand], 1.0)[:, :-1]
+                    # has = T.sum(1) > 0
+                    # loss_class = F.cross_entropy(model.class_logits(e[has]), T[has] / T[has].sum(1, keepdim=True))
+                    # loss = loss + self.lam * loss_class
+                    loss_class = model.class_box_loss(e, classes[cand])
+                    loss_hier = model.class_box.get_pairwise_conditional_prob()
                     loss = loss + self.lam * loss_class
 
                 optimizer.zero_grad(set_to_none=True)

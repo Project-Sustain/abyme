@@ -1,6 +1,6 @@
 """Build the table behind the embedding-space plots: every entity and every query in one parquet file.
 
-    cd seedrec && ../envs/seedrec/bin/python -m data.build_table        # after harness/encode.py and the UMAP step
+    cd seedrec && ../../envs/seedrec/bin/python -m data.build_table        # after harness/encode.py and the UMAP step
 
 Reads cache/{entity,query}_ids.csv, cache/{entity,query}_umap2d.npy, text_entities.tsv and qa/*.jsonl.
 Writes cache/table.parquet: entities first, then queries, each in vec_row order. The vectors stay in
@@ -25,8 +25,8 @@ from data.build_qa import id_name
 
 ROOT = Path(__file__).parent.parent
 CACHE = ROOT / "cache"
-QA = ROOT / "data" / "version_4.5" / "qa"
-TEXT = ROOT / "data" / "version_4.5" / "data" / "text_entities.tsv"
+QA = ROOT.parent / "data" / "version_4.5" / "qa"
+TEXT = ROOT.parent / "data" / "version_4.5" / "data" / "text_entities.tsv"
 OUT = CACHE / "table.parquet"
 SPLITS = {"train": 200_000, "test": 40_000, "validation": 40_000}  # the order encode.py concatenates them in
 

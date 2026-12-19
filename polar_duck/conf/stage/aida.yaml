@@ -1,0 +1,7 @@
+# @package _global_
+# AIDA fine-tune (plan ruling 10): stage-3 settings, 5 epochs, validated every epoch by candidate-restricted accuracy.
+# neighbours: s2 because mine.py is not run after s3.
+stage: {name: aida, init: s3, train: eval/aida_train, neighbours: s2, n_hard: 5, n_prior: 3, batch: 32, cap: null, accum: 4, n_m: 512, alpha: 1.0, min_rels: 0, epochs: 5, steps: null, val: eval/aida_dev}
+lr: 1.0e-6
+warmup_frac: 0.05
+grad_ckpt: true  # 512-token mentions: s1 peaked at 66 GB of 80 without checkpointing (GPU smoke 2026-12-03)

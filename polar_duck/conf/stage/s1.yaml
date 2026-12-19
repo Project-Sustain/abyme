@@ -1,0 +1,3 @@
+# @package _global_
+# App. D stage 1: prior negatives only. neighbours = stage whose mine.py output gives the hard negatives.
+stage: {name: s1, init: null, train: blink_train, neighbours: null, n_hard: 0, n_prior: 3, batch: 128, cap: 256, accum: 1, n_m: 128, alpha: 0.1, min_rels: 5, epochs: 1, steps: null, val: null}

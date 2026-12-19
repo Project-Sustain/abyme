@@ -1,0 +1,7 @@
+# @package _global_
+name: G-RGCN-T
+
+top: [schema:Thing, owl:Thing]
+node: {views: [graph, tbox]}
+graph: {fanout: [5, 5], batch_size: 8192}
+model: {_target_: models.gnn.model.RelGCNWithTBox, d: 256, hidden: 1024}

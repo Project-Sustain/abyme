@@ -1,0 +1,4 @@
+# @package _global_
+# App. D stage 3 scaled by the plan: 1100 optimizer steps of 4 x 32 random mentions, no entity cap
+stage: {name: s3, init: s2, train: blink_train, neighbours: s2, n_hard: 5, n_prior: 3, batch: 32, cap: null, accum: 4, n_m: 512, alpha: 1.0, min_rels: 0, epochs: 1, steps: 1100, val: null}
+grad_ckpt: true  # 512-token mentions: s1 peaked at 66 GB of 80 without checkpointing (GPU smoke 2026-12-03)

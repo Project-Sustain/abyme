@@ -1,0 +1,48 @@
+defaults:
+  - _self_
+  - arm: duck
+  - stage: s1
+
+seed: 0
+root: /s/chopin/f/proj/fineET/fturner
+data: ${root}/data/duck
+model_name: FacebookAI/roberta-large
+run_dir: ${root}/abyme/polar_duck/runs/${arm.name}/seed${seed}
+grad_ckpt: false
+
+# Table 9 + plan rulings
+gamma: 2.0
+lambda_duck: 0.1
+lambda_l2: 0.1
+k: 512
+delta_min: 0.1  # delta_min' for the cartesian arm
+n_e: 128
+n_r: 256
+lr: 1.0e-5
+weight_decay: 0.01
+clip: 1.0
+warmup_frac: 0.07
+
+n_val: 8
+n_val_mentions: 10000
+n_val_random: 50000
+enc_batch: 256
+log_every: 50
+workers: 6
+
+hydra:
+  run:
+    dir: ${run_dir}/${stage.name}
+  job:
+    chdir: false
+
+# mine.py / eval.py / qualitative.py
+save_vecs: false  # also write <stage>/entity_vecs.npy (12 GB at full scale)
+variant: cand  # eval.py: cand | pershina | nocand
+n_m_eval: 512
+ledger: ${root}/abyme/polar_duck/runs/ledger.jsonl
+
+# suspect switches for the failed boxes (all default off; read with cfg.get so old checkpoint cfgs still load)
+rel_std: false  # standardise the frozen relation vectors per coordinate before building boxes
+whole_box: false  # literal paper 3.2 distance: inside formula only if inside in ALL dims
+filter_rels: false  # keep only training mentions whose gold has >= stage.min_rels relations

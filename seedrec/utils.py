@@ -24,8 +24,8 @@ def load_graph(cfg):
     ids = pl.read_csv("cache/entity_ids.csv").rename({"": "row"}).lazy()
     facts = (pl.concat([ttl(cfg, "yago-facts.ttl"), ttl(cfg, "yago-beyond-wikipedia.ttl")])
              .filter(pl.col("p") != "rdf:type")
-             .join(ids, left_on="s", right_on="entity", maintain_orders="left").rename({"row": "src"})
-             .join(ids, left_on="o", right_on="entity", maintain_orders="left").rename({"row": "dst"})
+             .join(ids, left_on="s", right_on="entity", maintain_order="left").rename({"row": "src"})
+             .join(ids, left_on="o", right_on="entity", maintain_order="left").rename({"row": "dst"})
              .select("src", "p", "dst")
              .unique(maintain_order=True)
              .sort("p", maintain_order=True).collect())
@@ -47,12 +47,14 @@ def load_tbox(cfg):
 
     frontier = types.select("cls").unique().with_columns(ancestor=pl.col("cls"), depth=pl.lit(0))
     anc = frontier
+    max_depth = 0
     while frontier.height:
         frontier = (frontier.join(parents, left_on="ancestor", right_on="child")
                     .select("cls", ancestor="parent", depth=pl.col("depth") + 1)
                     .unique(["cls", "ancestor"])
                     .join(anc, on=["cls", "ancestor"], how="anti"))
         anc = pl.concat([anc, frontier])
+        max_depth = max_depth+1
 
     tokens = (ids.join(types, on="entity").join(anc, on="cls")
               .filter(~pl.col("ancestor").is_in(cfg.top))
@@ -63,16 +65,21 @@ def load_tbox(cfg):
             .with_columns(pos=pl.int_range(pl.len()).over("row")))
     r, p = long["row"].to_numpy(), long["pos"].to_numpy()
     tok = np.full((ids.height, p.max() + 1), vocab.height, np.int32)
-    depth = np.zeros(tok.shape, np.uint8)
+    depth = np.zeros(tok.shape, np.long)
     tok[r, p], depth[r, p] = long["col"].to_numpy(), long["depth"].to_numpy()
-    return torch.from_numpy(tok), torch.from_numpy(depth), vocab.height
+
+    pairs = (parents.join(vocab, left_on="child", right_on="ancestor").rename({"col": "c"})
+                .join(vocab, left_on="parent", right_on="ancestor").rename({"col": "p"})
+                .select("c", "p"))
+
+    return torch.from_numpy(tok), torch.from_numpy(depth), torch.from_numpy(pairs.to_numpy()), vocab.height, max_depth
 
 def ttl(cfg, name):
     return pl.scan_csv(f"{cfg.kg_path}/{name}", separator="\t", has_header=False, quote_char=None, comment_prefix="@prefix", schema={"s": pl.String, "p": pl.String, "o": pl.String, "dot": pl.String})
 
 def load_node_inputs(cfg):
     '''
-    
+    Reads each of the views supplied by the config, erroring when a supplied view isn't defined in the registry
     '''
     unknown = set(cfg.node.views) - set(VIEWS)
     if unknown:
