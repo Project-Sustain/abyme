@@ -105,7 +105,7 @@ def main(cfg):
                                                       d=cfg.model.d)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.model.lr)
     non_root = (model.up_ptr[1:] > model.up_ptr[:-1]).nonzero().squeeze(1).cpu()
-    g = torch.Generator().manual_seed(cfg.seed)
+    g = torch.Generator().manual_seed(0) # Want to keep evaluated concepts the same across runs for consistency, so this is set to a constant
     eval_ids = non_root[torch.randperm(len(non_root), generator=g)[:cfg.eval.n_concepts]].sort().values
 
     run = wandb.init(project=cfg.wandb.project, entity=cfg.wandb.entity, group=cfg.wandb.group,

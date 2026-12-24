@@ -9,7 +9,7 @@ seed: 0
 
 eval:  # hierarchy reconstruction, see scripts/train.py:evaluate
   every: 10          # epochs between evals (~30 s each on MeSH at d=512); the last epoch is always evaluated
-  n_concepts: 1000   # fixed seeded sample of non-root concepts
+  n_concepts: 1000   # sample of non-root concepts with seed=0
   k: [1, 10, 100]    # Hits@k for the direct parent
   eps: 1.0e-6        # floor on each dimension's overlap, so a disjoint dimension scores log(eps / width), not -inf
 
