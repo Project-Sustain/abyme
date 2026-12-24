@@ -75,6 +75,24 @@ with torch.no_grad():
     w[5, 0] = 20.0                        # box 5's lower corner in dim 0 moves to ~1, past box 4's upper corner
 assert m3.compute_sib_disjointness(a, b).item() == 0
 
+# L_depth is per dimension: boxes with the same widths cost the same at any d, and b gets a gradient. Weight 0 gives
+# every box the same width, so b = that log-width zeroes a root's term and leaves a depth-1 box beta^2
+def depth_loss(d):
+    m = ConceptBoxes(P, E, N, d=d)
+    with torch.no_grad():
+        m.boxes.weight.zero_()
+    return m, m.compute_depth_calibration(torch.arange(N))
+
+
+(_, small), (m4, large) = depth_loss(8), depth_loss(512)
+assert torch.allclose(small, large, rtol=1e-4)
+large.sum().backward()
+assert m4.b.grad.abs() > 0
+with torch.no_grad():
+    m4.b.fill_(-large[0].sqrt())          # b starts at 0, so a root's term is its log-width squared
+fitted = m4.compute_depth_calibration(torch.tensor([0, 1]))
+assert torch.allclose(fitted, torch.tensor([0, P["beta"] ** 2]), atol=1e-5)
+
 # The training loop of scripts/train.py, inline: each epoch's batches cover every concept and the loss falls
 m2 = ConceptBoxes(P, E, N, d=8)
 opt = torch.optim.Adam(m2.parameters(), lr=P["lr"])

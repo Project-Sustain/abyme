@@ -83,6 +83,7 @@ class ConceptBoxes(nn.Module):
         )
         self.vol_temp = params["vol_temp"]
         self.intersect_temp = params["intersect_temp"]
+        self.b = nn.Parameter(torch.zeros(()))  # the offset in L_depth
 
         # Self-loops and duplicate edges would skew depth and the sampling weights
         edges = torch.unique(edges[:, edges[0] != edges[1]], dim=1)
@@ -155,14 +156,19 @@ class ConceptBoxes(nn.Module):
         '''
         A tamping factor on the box's volume based on its hierarchical depth in the given taxonomy - Broader concepts should have larger boxes
         depth(c) is mean_depth: 0 at roots, growing downward, so beta < 0 shrinks deeper boxes.
-        TODO: Touch base on the 𝑏 term? Does this just serve as a normalization factor dictating the max size of any box?
 
-        L_depth = ∑︁𝑐 (︁log Vol(Box(𝑐)) − 𝛽 depth(𝑐) − 𝑏)︁^2 (depth calibration)
+        L_depth = ∑︁𝑐 (︁log Vol(Box(𝑐)) / d − 𝛽 depth(𝑐) − 𝑏)︁^2 (depth calibration)
+
+        Departs from the README: log Vol is divided by d, giving the box's mean log-width per dimension, so 𝛽 and 𝑏 mean
+        the same at any d. Undivided, the target at d=512 asked every box to nearly fill the space (a depth-13 box
+        with 𝛽=-1 needs a mean width of 0.975) and the term was 99% of the loss (measured 2026-12-20).
+        𝑏 is learned: it is the mean log-width of a depth-0 box.
         '''
         box_concept = self.boxes(box_ids)
-        box_vol = bessel_volume_approx(box_concept, volume_temperature=self.vol_temp, intersection_temperature=self.intersect_temp, log_scale=True)
+        log_vol = bessel_volume_approx(box_concept, volume_temperature=self.vol_temp, intersection_temperature=self.intersect_temp, log_scale=True)
+        log_width = log_vol / box_concept.z.shape[-1]
 
-        return (box_vol - self.params["beta"] * self.depth[box_ids]) ** 2
+        return (log_width - self.params["beta"] * self.depth[box_ids] - self.b) ** 2
 
     def loss(self, ids):
         '''
