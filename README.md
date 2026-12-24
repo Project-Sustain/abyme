@@ -86,3 +86,14 @@ across intents.
 - `models/`: Any files related to model definitions
 - `seedrec/`: First attempt at multiview representation, framed as a two-towers recommendation approach
 - `polar_duck/`: DUCK replication
+
+## Running experiments
+Run from the repo root; any config value can be overridden on the command line:
+```
+python -m scripts.train model.lr=0.01 ontology=yago
+```
+Runs are written to `runs/<date>/<time>/` and logged to the wandb project `abyme`.
+
+One-time wandb setup: create an account at https://wandb.ai, then run `wandb login` on a machine with internet. This stores the API key in `~/.netrc`.
+
+SLURM nodes have no internet, so runs default to `wandb.mode=offline`. From the login node, upload them with `wandb sync` on the offline-run directories under `runs/` (the `wandb/offline-run-*` folders).

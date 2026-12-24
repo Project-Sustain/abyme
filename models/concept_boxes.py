@@ -1,11 +1,8 @@
-import math
-
 import torch
 import torch.nn as nn
 from box_embeddings.parameterizations.box_tensor import BoxFactory
 from box_embeddings.modules.embedding import BoxEmbedding
 from box_embeddings.modules.volume import bessel_volume_approx
-from tqdm import tqdm
 
 
 def csr(src, dst, n):
@@ -190,20 +187,3 @@ class ConceptBoxes(nn.Module):
         parts = {k: v.sum() / max(v.numel(), 1) for k, v in parts.items()}
         lw = self.params["loss_weights"]
         return sum(lw[k] * v for k, v in parts.items()), parts
-
-    def fit(self):
-        '''Trains on every concept once per epoch and returns each epoch's mean loss.'''
-        B = self.params["batch_size"]
-        optimizer = torch.optim.Adam(self.parameters(), lr=self.params["lr"])
-        history = []
-        for epoch in tqdm(range(self.params["epochs"]), desc="Epoch"):
-            perm = torch.randperm(self.n, device=self.device)  # random index ordering
-            total = torch.zeros((), device=self.device)
-            for start in tqdm(range(0, self.n, B), desc="Batch", leave=False):
-                loss, _ = self.loss(perm[start:start + B])
-                optimizer.zero_grad(set_to_none=True)
-                loss.backward()
-                optimizer.step()
-                total += loss.detach()
-            history.append(total.item() / math.ceil(self.n / B))
-        return history

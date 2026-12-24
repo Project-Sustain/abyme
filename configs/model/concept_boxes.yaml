@@ -1,0 +1,14 @@
+_target_: models.concept_boxes.ConceptBoxes
+d: 512
+no_cuda: false
+vol_temp: 0.1
+intersect_temp: 0.01
+beta: -1.0  # depth is 0 at roots, so a negative beta shrinks deeper boxes
+sib_draws: 4
+batch_size: 4096  # Adam is dense over all n x 2d weights: ~85 ms a step at d=512 on MeSH whatever the batch, so bigger batches are cheaper per epoch
+epochs: 100  # MeSH, d=512, RTX 4000 Ada: ~18 s an epoch, ~40 min a run with eval
+lr: 0.01
+loss_weights:
+  nest: 1.0
+  disj: 1.0
+  depth: 0.01

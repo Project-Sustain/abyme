@@ -75,11 +75,22 @@ with torch.no_grad():
     w[5, 0] = 20.0                        # box 5's lower corner in dim 0 moves to ~1, past box 4's upper corner
 assert m3.compute_sib_disjointness(a, b).item() == 0
 
-# fit visits every concept each epoch and the loss falls
-P2 = dict(P, epochs=200, batch_size=N)
-m2 = ConceptBoxes(P2, E, N, d=8)
-hist = m2.fit()
-assert len(hist) == 200 and all(math.isfinite(h) for h in hist)
+# The training loop of scripts/train.py, inline: each epoch's batches cover every concept and the loss falls
+m2 = ConceptBoxes(P, E, N, d=8)
+opt = torch.optim.Adam(m2.parameters(), lr=P["lr"])
+hist = []
+for _ in range(200):
+    batches = torch.randperm(N).split(P["batch_size"])
+    assert torch.equal(torch.cat(batches).sort().values, torch.arange(N))
+    total = 0.0
+    for ids in batches:
+        loss, _ = m2.loss(ids)
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+        total += loss.item()
+    hist.append(total / len(batches))
+assert all(math.isfinite(h) for h in hist)
 assert hist[-1] < 0.5 * hist[0], (hist[0], hist[-1])
 
 print("ok")
