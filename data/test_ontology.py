@@ -21,6 +21,7 @@ RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 # C001 maps to D001 (its mappedTo is ignored); C002 to D002 directly and through a descriptor-qualifier pair; C003 to
 # D003 (so maps nowhere); C004 has only a mappedTo, to D002's pair. Qualifiers Q01, Q02 sit at Y01 -> Y01.010.
 # A01.111.5's edge repeats (tab-separated) and A01.222 has a self-loop.
+# Text: D001's preferred concept M1 (scope note, term T1) and second concept M2 (term T2); C001's M3 has T3 and a note.
 MESH = f'''# a comment, then a blank line
 
 <{M}A01.111> <{V}parentTreeNumber> <{M}A01> .
@@ -46,6 +47,23 @@ MESH = f'''# a comment, then a blank line
 <{M}Q02> <{V}treeNumber> <{M}Y01.010> .
 <{M}Y01.010> <{V}parentTreeNumber> <{M}Y01> .
 _:b0 <{RDFS}label> "Caf\\u00E9" .
+<{M}D001> <{RDFS}label> "Cuerpo"@es .
+<{M}D001> <{V}preferredConcept> <{M}M1> .
+<{M}D001> <{V}concept> <{M}M2> .
+<{M}M1> <{V}scopeNote> "Tab\\there, a \\\\ and \\u00E9."@en .
+<{M}M2> <{V}scopeNote> "Not the preferred concept's note."@en .
+<{M}M1> <{V}preferredTerm> <{M}T1> .
+<{M}M2> <{V}term> <{M}T2> .
+<{M}T1> <{V}prefLabel> "Body \\"Regions\\" . of things."@en .
+<{M}T1> <{V}altLabel> "Regions, Body"@en .
+<{M}T2> <{V}prefLabel> "Anatomy"@en .
+<{M}T2> <{V}altLabel> "Anatom\\u00EDa"@es .
+<{M}D002> <{RDFS}label> "Arm"@en .
+<{M}C001> <{RDFS}label> "acid"@en .
+<{M}C001> <{V}note> "structure given"@en .
+<{M}C001> <{V}preferredConcept> <{M}M3> .
+<{M}M3> <{V}preferredTerm> <{M}T3> .
+<{M}T3> <{V}prefLabel> "acid"@en .
 '''
 # Dog -> {Animal, Pet, a blank-node restriction}; Animal, Pet, Café -> Thing. rapper escapes the é in Café's IRI.
 YAGO = '''@prefix y: <http://yago-knowledge.org/resource/> .
@@ -77,9 +95,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # N-Triples: comments and blank lines skipped, IRIs unbracketed, literals and blank nodes verbatim
     t = O.triples(OmegaConf.create(mesh), root).collect()
-    assert t.columns == ["src", "dest", "relation_type"] and t.height == 23
-    assert t.filter(pl.col("src") == M + "D001", pl.col("relation_type") == RDFS + "label")["dest"].item() \
-        == '"Body \\"Regions\\" . of things."@en'
+    assert t.columns == ["src", "dest", "relation_type"] and t.height == 40
+    labels = t.filter(pl.col("src") == M + "D001", pl.col("relation_type") == RDFS + "label")["dest"]
+    assert '"Body \\"Regions\\" . of things."@en' in labels
     assert '"1999-01-01"^^<http://www.w3.org/2001/XMLSchema#date>' in t["dest"]
     assert t.filter(pl.col("src") == "_:b0")["dest"].item() == '"Caf\\u00E9"'
 
@@ -91,6 +109,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert edges.tolist() == [[1, 2, 3, 4, 4, 5, 6], [0, 1, 0, 1, 3, 2, 2]]
     gold = O.load_gold_map(mesh, root)
     assert gold.rows() == [("C001", 4), ("C002", 5), ("C004", 6), ("D001", 1), ("D001", 3), ("D002", 2)]
+
+    # Concept text: English only, escapes decoded, names from every MeSH concept of a record, the definition from its
+    # preferred one or an SCR's note; every gold id has a row, even with no text
+    text = O.load_concept_text(mesh, root)
+    assert text.columns == ["db_id", "name", "synonyms", "definition", "concept_ids"]
+    assert text.filter(pl.col("db_id") != "C002", pl.col("db_id") != "C004").rows() == [
+        ("C001", "acid", [], "structure given", [4]),
+        ("D001", 'Body "Regions" . of things.', ["Anatomy", "Regions, Body"], "Tab\there, a \\ and é.", [1, 3]),
+        ("D002", "Arm", [], None, [2])], text.rows()
+    assert text["db_id"].to_list() == ["C001", "C002", "C004", "D001", "D002"]
+    try:
+        O.load_concept_text(yago, root)
+        raise AssertionError("YAGO has no concept text")
+    except NotImplementedError:
+        pass
 
     # Cache reuse: nothing reparsed or rebuilt
     O.load_hierarchy(mesh, root)
@@ -121,18 +154,32 @@ with tempfile.TemporaryDirectory() as tmp:
     except ValueError:
         pass
 
-    # bigbio_kb: a mention per gold id, unmapped ids and missing normalizations kept with no concepts
+    # bigbio_kb: a mention per gold id with its context, unmapped ids and missing normalizations kept with no concepts.
+    # The é before the last mentions checks that offsets count characters, not bytes
     norm = lambda *ids: [{"db_name": "MESH", "db_id": i} for i in ids]
+    doc = "x end-stage and liver é y z."
+    passages = [dict(id="p1", type="title", text=[doc[:15]], offsets=[[0, 15]]),
+                dict(id="p2", type="abstract", text=[doc[16:]], offsets=[[16, len(doc)]])]
     ents = [dict(id="e1", type="Chemical", text=["x"], offsets=[[0, 1]], normalized=norm("D001")),
-            dict(id="e2", type="Disease", text=["end-stage", "liver"], offsets=[[2, 11], [15, 20]],
+            dict(id="e2", type="Disease", text=["end-stage", "liver"], offsets=[[2, 11], [16, 21]],
                  normalized=norm("D002", "C002")),
-            dict(id="e3", type="Disease", text=["y"], offsets=[[21, 22]], normalized=norm("-1")),
-            dict(id="e4", type="Chemical", text=["z"], offsets=[[23, 24]], normalized=[])]
-    pl.DataFrame([dict(id="0", document_id="d1", entities=ents)]).write_parquet(root / "q.parquet")
+            dict(id="e3", type="Disease", text=["y"], offsets=[[24, 25]], normalized=norm("-1")),
+            dict(id="e4", type="Chemical", text=["z"], offsets=[[26, 27]], normalized=[])]
+    split = lambda ents: pl.DataFrame([dict(id="0", document_id="d1", passages=passages, entities=ents)])
+    split(ents).write_parquet(root / "q.parquet")
     q = load_bigbio_kb(root / "q.parquet", O.load_gold_map(mesh, root))
-    assert q.columns == ["document_id", "mention_id", "text", "offsets", "type", "db_id", "concept_ids"]
-    assert q.select("mention_id", "text", "db_id", "concept_ids").rows() == [
-        ("e1", "x", "D001", [1, 3]), ("e2", "end-stage liver", "D002", [2]), ("e2", "end-stage liver", "C002", [5]),
-        ("e3", "y", "-1", []), ("e4", "z", None, [])]
+    assert q.columns == ["document_id", "mention_id", "left", "text", "right", "offsets", "type", "db_id", "concept_ids"]
+    assert q.select("mention_id", "left", "text", "right", "db_id", "concept_ids").rows() == [
+        ("e1", "", "x", doc[1:], "D001", [1, 3]),
+        ("e2", "x ", "end-stage liver", " é y z.", "D002", [2]), ("e2", "x ", "end-stage liver", " é y z.", "C002", [5]),
+        ("e3", doc[:24], "y", " z.", "-1", []), ("e4", doc[:26], "z", ".", None, [])], q.rows()
+
+    # Offsets that miss their text fail instead of giving the wrong context
+    split([dict(ents[0], offsets=[[1, 2]])]).write_parquet(root / "q.parquet")
+    try:
+        load_bigbio_kb(root / "q.parquet", O.load_gold_map(mesh, root))
+        raise AssertionError("misaligned offsets not caught")
+    except ValueError:
+        pass
 
 print("ok")

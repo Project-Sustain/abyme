@@ -1,5 +1,5 @@
 '''
-Ontology RDF -> cached Polars triples and the (child, parent) hierarchy ConceptBoxes trains on.
+Ontology RDF -> cached Polars triples, the (child, parent) hierarchy ConceptBoxes trains on, and concept text for baselines.
 Caches live under <data_root>/cache/<name>/ and rebuild when a source file or the ontology config changes.
 Prebuild one ontology from the repo root: python -m data.ontology configs/ontology/mesh.yaml <data_root>
 '''
@@ -18,9 +18,11 @@ VERSION = 2  # bump when the hierarchy logic changes, so cached hierarchies rebu
 
 MESHV = "http://id.nlm.nih.gov/mesh/vocab#"
 RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
 # One N-Triples statement. IRIs lose their angle brackets; blank nodes and literals keep their N-Triples form.
 NT = r"^\s*(?:<(?P<s_iri>[^>]*)>|(?P<s>\S+))\s+<(?P<p>[^>]*)>\s+(?:<(?P<o_iri>[^>]*)>|(?P<o>.*?))\s*\.\s*$"
-UCHAR = re.compile(r"\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})")
+ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))")
+CONTROL = {"t": "\t", "b": "\b", "n": "\n", "r": "\r", "f": "\f"}
 
 
 def _plain(onto):
@@ -44,11 +46,12 @@ def _cached(path, key, build):
 
 
 def _unescape(s):
-    '''Decodes \\u and \\U escapes in IRIs: rapper writes every non-ASCII IRI character that way.'''
-    hit = s.str.contains(r"\\[uU]").fill_null(False)
+    '''Decodes N-Triples escapes. In IRIs only \\u and \\U occur: rapper writes every non-ASCII character that way.'''
+    hit = s.str.contains(r"\\").fill_null(False)
     if not hit.any():
         return s
-    fixed = [UCHAR.sub(lambda m: chr(int(m[1] or m[2], 16)), v) for v in s.filter(hit)]
+    char = lambda m: CONTROL.get(m[3], m[3]) if m[3] else chr(int(m[1] or m[2], 16))
+    fixed = [ESCAPE.sub(char, v) for v in s.filter(hit)]
     return s.clone().scatter(hit.arg_true(), fixed)
 
 
@@ -145,6 +148,38 @@ def load_gold_map(onto, data_root):
     pairs = pl.concat([_rel(t, "treeNumber"), _rel(t, "preferredMappedTo", "mappedTo").with_columns(dest=pl.col("src"))])
     return (pairs.select(db_id=pl.col("src").str.extract(r"([^/]+)$"), iri="dest").join(concepts.lazy(), on="iri")
             .select("db_id", concept_id="id").unique().sort("db_id", "concept_id").collect())
+
+
+def load_concept_text(onto, data_root):
+    '''
+    [db_id, name, synonyms, definition, concept_ids]: the text a linking baseline indexes, one row per id in
+    load_gold_map. Rank these rows, not concepts: a MeSH descriptor's tree numbers all share its text. definition is a
+    descriptor's scope note or an SCR's shorter note, null where MeSH has neither.
+    '''
+    onto = _plain(onto)
+    if onto["name"] != "mesh":
+        raise NotImplementedError(f"{onto['name']}'s sources have no concept names")
+    t = triples(onto, data_root)
+    ids = (load_gold_map(onto, data_root).lazy().group_by("db_id").agg(concept_ids=pl.col("concept_id").sort())
+           .with_columns(src=pl.lit("http://id.nlm.nih.gov/mesh/2025/") + pl.col("db_id")))
+    # A few descriptors also have labels in other languages
+    en = (t.filter(pl.col("dest").str.ends_with('"@en'))
+          .with_columns(pl.col("dest").str.slice(1).str.strip_suffix('"@en')
+                        .map_batches(_unescape, pl.String, is_elementwise=True)))
+    # A record's names sit three links down: record -> MeSH concepts -> terms -> strings
+    terms = (_rel(t, "preferredConcept", "concept").select("src", c="dest")
+             .join(_rel(t, "preferredTerm", "term").select(c="src", term="dest"), on="c")
+             .join(_rel(en, "prefLabel", "altLabel").select(term="src", synonyms="dest"), on="term")
+             .group_by("src").agg(pl.col("synonyms").unique().sort()))
+    scope = (_rel(t, "preferredConcept").select("src", c="dest")
+             .join(_rel(en, "scopeNote").select(c="src", scope="dest"), on="c").select("src", "scope"))
+    label = en.filter(pl.col("relation_type") == RDFS_LABEL).select("src", name="dest")
+    return (ids.join(label, on="src", how="left").join(terms, on="src", how="left").join(scope, on="src", how="left")
+            .join(_rel(en, "note").select("src", note="dest"), on="src", how="left")
+            .with_columns(pl.col("synonyms").fill_null(pl.lit([], pl.List(pl.String))))
+            .select("db_id", "name", pl.col("synonyms").list.set_difference(pl.concat_list("name")).list.sort(),
+                    pl.coalesce("scope", "note").alias("definition"), "concept_ids")
+            .sort("db_id").collect())
 
 
 if __name__ == "__main__":
