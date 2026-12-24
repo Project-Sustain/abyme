@@ -1,0 +1,8 @@
+name: mesh
+sources:  # relative to data_root
+  - ontologies/mesh2025.nt
+hier_predicates:  # subject = child, object = parent
+  - http://id.nlm.nih.gov/mesh/vocab#parentTreeNumber
+# Supplementary Concept Records become leaves under every tree number of their preferredMappedTo descriptors
+# (mappedTo for SCRs without a preferred mapping)
+scr_leaves: true

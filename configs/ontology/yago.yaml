@@ -1,0 +1,6 @@
+name: yago
+sources:  # relative to data_root; the schema adds no subClassOf edges, only owl:disjointWith and SHACL shapes
+  - version_4.5/data/yago-taxonomy.ttl
+  - version_4.5/data/yago-schema.ttl
+hier_predicates:  # subject = child, object = parent
+  - http://www.w3.org/2000/01/rdf-schema#subClassOf
