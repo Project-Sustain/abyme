@@ -1,0 +1,17 @@
+name: agrovoc
+sources:  # relative to data_root
+  - ontologies/agrovoc_core.nt
+prefixes:
+  rdf: http://www.w3.org/1999/02/22-rdf-syntax-ns#
+  skos: http://www.w3.org/2004/02/skos/core#
+  skosxl: http://www.w3.org/2008/05/skos-xl#
+hier_predicates:  # subject = child, object = parent
+  - skos:broader
+text:  # property paths, see mesh.yaml; labels and definitions are nodes of their own, not literals
+  name:
+    - skosxl:prefLabel / skosxl:literalForm
+  synonyms:
+    - skosxl:altLabel / skosxl:literalForm
+  definition:
+    - skos:definition / rdf:value
+    - skos:scopeNote

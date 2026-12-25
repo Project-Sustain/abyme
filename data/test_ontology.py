@@ -1,5 +1,6 @@
 '''
-Plain asserts for data/ontology.py and data/queries.py on tiny inline fixtures (needs rapper, not the real data).
+Plain asserts for data/ontology.py and data/mesh.py on tiny inline fixtures, read with the real configs (needs rapper,
+not the real data).
 Run from abyme/: env -u PYTHONPATH $ROOT/envs/abyme/bin/python -B -m data.test_ontology
 '''
 import os
@@ -11,9 +12,9 @@ import torch
 from omegaconf import OmegaConf
 
 import data.ontology as O
-from data.queries import load_bigbio_kb
 
-M, V = "http://id.nlm.nih.gov/mesh/2025/", O.MESHV
+# The year is not the real file's, so nothing may depend on it
+M, V = "http://id.nlm.nih.gov/mesh/1999/", "http://id.nlm.nih.gov/mesh/vocab#"
 Y, RDFS = "http://yago-knowledge.org/resource/", "http://www.w3.org/2000/01/rdf-schema#"
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 
@@ -66,32 +67,58 @@ _:b0 <{RDFS}label> "Caf\\u00E9" .
 <{M}T3> <{V}prefLabel> "acid"@en .
 '''
 # Dog -> {Animal, Pet, a blank-node restriction}; Animal, Pet, Café -> Thing. rapper escapes the é in Café's IRI.
+# Dog has two English labels, so the smaller is its name; Café has no English one.
 YAGO = '''@prefix y: <http://yago-knowledge.org/resource/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix schema: <http://schema.org/> .
 y:Café rdfs:subClassOf y:Thing ; rdfs:label "Café"@fr .
 y:Dog rdfs:subClassOf y:Animal , y:Pet , [ owl:onProperty y:p ] .
+y:Dog rdfs:label "dog"@en , "canine"@en ; schema:alternateName "hound"@en ; rdfs:comment "Barks."@en .
 y:Animal rdfs:subClassOf y:Thing .
 y:Pet rdfs:subClassOf y:Thing ; owl:disjointWith y:Café .
 '''
+# maize -> cereals. Labels and definitions are nodes; cereals has only a scope note, maize's loses to its definition.
+AGROVOC = '''@prefix a: <http://aims.fao.org/aos/agrovoc/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xl: <http://www.w3.org/2008/05/skos-xl#> .
+a:c_1 skos:broader a:c_2 ; xl:prefLabel a:xl_1 , a:xl_2 ; xl:altLabel a:xl_3 , a:xl_4 .
+a:c_1 skos:definition a:xDef_1 ; skos:scopeNote "Not the forage."@en .
+a:c_2 xl:prefLabel a:xl_5 ; skos:scopeNote "Use for grain crops."@en , "Pour les grains."@fr .
+a:xl_1 xl:literalForm "maize"@en .
+a:xl_2 xl:literalForm "ma\u00EFs"@fr .
+a:xl_3 xl:literalForm "corn"@en .
+a:xl_4 xl:literalForm "bl\u00E9 de Turquie"@fr .
+a:xl_5 xl:literalForm "cereals"@en .
+a:xDef_1 rdf:value "A cereal."@en , "Une c\u00E9r\u00E9ale."@fr .
+'''
 
-mesh = dict(name="mesh", sources=["m.nt"], hier_predicates=[V + "parentTreeNumber"], scr_leaves=True)
-yago = dict(name="yago", sources=["y.ttl"], hier_predicates=[RDFS + "subClassOf"])
+# The real configs with the fixtures as sources, so their CURIEs must expand to the fixtures' full IRIs
+mesh, yago, agrovoc = (OmegaConf.to_container(OmegaConf.load(f"configs/ontology/{n}.yaml")) | {"sources": [s]}
+                       for n, s in [("mesh", "m.nt"), ("yago", "y.ttl"), ("agrovoc", "a.ttl")])
 
-# The real configs parse to the IRIs the code expects
-assert OmegaConf.load("configs/ontology/mesh.yaml").hier_predicates == mesh["hier_predicates"]
-assert OmegaConf.load("configs/ontology/yago.yaml").hier_predicates == yago["hier_predicates"]
+
+def raises(error, f, *args):
+    try:
+        f(*args)
+    except error:
+        return True
+
+
+assert raises(KeyError, O.iri, mesh, "skos:broader")
 
 # Count rebuilds
 calls = {"parse": 0, "edges": 0}
-parse, edges_of = O._parse, O._edges
+parse, edges_of = O._parse, O.edges
 O._parse = lambda *a: calls.update(parse=calls["parse"] + 1) or parse(*a)
-O._edges = lambda *a: calls.update(edges=calls["edges"] + 1) or edges_of(*a)
+O.edges = lambda *a: calls.update(edges=calls["edges"] + 1) or edges_of(*a)
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / "m.nt").write_text(MESH)
     (root / "y.ttl").write_text(YAGO)
+    (root / "a.ttl").write_text(AGROVOC)
 
     # N-Triples: comments and blank lines skipped, IRIs unbracketed, literals and blank nodes verbatim
     t = O.triples(OmegaConf.create(mesh), root).collect()
@@ -119,13 +146,27 @@ with tempfile.TemporaryDirectory() as tmp:
         ("D001", 'Body "Regions" . of things.', ["Anatomy", "Regions, Body"], "Tab\there, a \\ and é.", [1, 3]),
         ("D002", "Arm", [], None, [2])], text.rows()
     assert text["db_id"].to_list() == ["C001", "C002", "C004", "D001", "D002"]
-    try:
-        O.load_concept_text(yago, root)
-        raise AssertionError("YAGO has no concept text")
-    except NotImplementedError:
-        pass
 
-    # Cache reuse: nothing reparsed or rebuilt
+    # The lookup has a row per concept, a descriptor's tree numbers repeating its text; A01 is nobody's tree number
+    lookup = O.load_lookup(mesh, root)
+    assert lookup.columns == ["id", "iri", "db_id", "name", "synonyms", "definition"]
+    assert lookup.select("id", "iri").equals(concepts)
+    assert lookup["db_id"].to_list() == [None, "D001", "D002", "D001", "C001", "C002", "C004"]
+    assert lookup.row(0)[2:] == (None, None, [], None) and lookup.row(1)[2:] == lookup.row(3)[2:]
+
+    # Graph: every distinct non-literal statement, the self-loop included, plus the SCR leaves as derived_parent, the
+    # last relation; concepts keep their ids
+    e, nodes, relations = O.load_graph(mesh, root)
+    stated = {r for r in t.rows() if not r[1].startswith('"')}
+    derived = {(M + c, M + p, "derived_parent") for c, p in [("C001", "A01.111"), ("C001", "A01.222"),
+                                                             ("C002", "A01.111.5"), ("C004", "A01.111.5")]}
+    names, rels = nodes["iri"].to_list(), relations["iri"].to_list()
+    assert e.dtype == torch.long and e.shape == (3, 29) and len(stated) == 25
+    assert {(names[s], names[d], rels[r]) for s, d, r in e.T.tolist()} == stated | derived
+    assert nodes.head(7).equals(concepts) and nodes["id"].to_list() == list(range(len(nodes)))
+    assert names[7:] == sorted(names[7:]) and rels[:-1] == sorted(rels[:-1]) and e.T.tolist() == sorted(e.T.tolist())
+
+    # Cache reuse: nothing reparsed or rebuilt, and the artifacts above shared one hierarchy
     O.load_hierarchy(mesh, root)
     assert calls == {"parse": 1, "edges": 1}, calls
 
@@ -144,42 +185,30 @@ with tempfile.TemporaryDirectory() as tmp:
     assert concepts["iri"].to_list() == [Y + c for c in ["Animal", "Café", "Dog", "Pet", "Thing"]]
     assert edges.tolist() == [[0, 1, 2, 2, 3], [4, 4, 0, 3, 4]]
     assert O.triples(yago, root).filter(pl.col("relation_type").str.ends_with("disjointWith")).collect().height == 1
-    assert O.load_gold_map(yago, root).rows()[1] == (Y + "Café", 1)
+    assert O.load_gold_map(yago, root).rows()[1] == ("Café", 1)
+    text = O.load_concept_text(yago, root).rows()
+    assert text[1:3] == [("Café", None, [], None, [1]), ("Dog", "canine", ["dog", "hound"], "Barks.", [2])], text
+
+    # Every YAGO parent is stated, so nothing is derived
+    assert "derived_parent" not in O.load_graph(yago, root)[2]["iri"]
+
+    # SKOS-XL text, with no adapter
+    assert O.load_lookup(agrovoc, root).select("db_id", "name", "synonyms", "definition").rows() == [
+        ("c_1", "maize", ["corn"], "A cereal."), ("c_2", "cereals", [], "Use for grain crops.")]
+
+    # Without a text block concepts still have ids, but no text to index
+    bare = {k: v for k, v in yago.items() if k != "text"}
+    assert O.load_lookup(bare, root).row(2)[2:] == ("Dog", None, [], None)
+    assert raises(ValueError, O.load_concept_text, bare, root)
+
+    # Two records with one local name, or one concept with two records, fail instead of merging
+    (root / "clash.nt").write_text(f"<{Y}Person> <{RDFS}subClassOf> <http://schema.org/Person> .\n")
+    assert raises(ValueError, O.load_lookup, dict(yago, name="clash", sources=["clash.nt"]), root)
+    (root / "two.nt").write_text(MESH + f"<{M}D009> <{V}treeNumber> <{M}A01.111> .\n")
+    assert raises(ValueError, O.load_lookup, dict(mesh, name="two", sources=["two.nt"]), root)
 
     # A line that isn't a statement fails the build instead of turning into a null row
     (root / "bad.nt").write_text(f"<{M}A01> <{V}x> <{M}A02> .\nnot a triple\n")
-    try:
-        O.triples(dict(mesh, name="bad", sources=["bad.nt"]), root)
-        raise AssertionError("malformed line not caught")
-    except ValueError:
-        pass
-
-    # bigbio_kb: a mention per gold id with its context, unmapped ids and missing normalizations kept with no concepts.
-    # The é before the last mentions checks that offsets count characters, not bytes
-    norm = lambda *ids: [{"db_name": "MESH", "db_id": i} for i in ids]
-    doc = "x end-stage and liver é y z."
-    passages = [dict(id="p1", type="title", text=[doc[:15]], offsets=[[0, 15]]),
-                dict(id="p2", type="abstract", text=[doc[16:]], offsets=[[16, len(doc)]])]
-    ents = [dict(id="e1", type="Chemical", text=["x"], offsets=[[0, 1]], normalized=norm("D001")),
-            dict(id="e2", type="Disease", text=["end-stage", "liver"], offsets=[[2, 11], [16, 21]],
-                 normalized=norm("D002", "C002")),
-            dict(id="e3", type="Disease", text=["y"], offsets=[[24, 25]], normalized=norm("-1")),
-            dict(id="e4", type="Chemical", text=["z"], offsets=[[26, 27]], normalized=[])]
-    split = lambda ents: pl.DataFrame([dict(id="0", document_id="d1", passages=passages, entities=ents)])
-    split(ents).write_parquet(root / "q.parquet")
-    q = load_bigbio_kb(root / "q.parquet", O.load_gold_map(mesh, root))
-    assert q.columns == ["document_id", "mention_id", "left", "text", "right", "offsets", "type", "db_id", "concept_ids"]
-    assert q.select("mention_id", "left", "text", "right", "db_id", "concept_ids").rows() == [
-        ("e1", "", "x", doc[1:], "D001", [1, 3]),
-        ("e2", "x ", "end-stage liver", " é y z.", "D002", [2]), ("e2", "x ", "end-stage liver", " é y z.", "C002", [5]),
-        ("e3", doc[:24], "y", " z.", "-1", []), ("e4", doc[:26], "z", ".", None, [])], q.rows()
-
-    # Offsets that miss their text fail instead of giving the wrong context
-    split([dict(ents[0], offsets=[[1, 2]])]).write_parquet(root / "q.parquet")
-    try:
-        load_bigbio_kb(root / "q.parquet", O.load_gold_map(mesh, root))
-        raise AssertionError("misaligned offsets not caught")
-    except ValueError:
-        pass
+    assert raises(ValueError, O.triples, dict(mesh, name="bad", sources=["bad.nt"]), root)
 
 print("ok")

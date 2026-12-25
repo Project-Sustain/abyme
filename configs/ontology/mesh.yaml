@@ -1,8 +1,21 @@
 name: mesh
 sources:  # relative to data_root
   - ontologies/mesh2025.nt
+adapter: data.mesh
+prefixes:
+  mesh: http://id.nlm.nih.gov/mesh/vocab#
+  rdf: http://www.w3.org/1999/02/22-rdf-syntax-ns#  # used by the adapter
+  rdfs: http://www.w3.org/2000/01/rdf-schema#
 hier_predicates:  # subject = child, object = parent
-  - http://id.nlm.nih.gov/mesh/vocab#parentTreeNumber
+  - mesh:parentTreeNumber
 # Supplementary Concept Records become leaves under every tree number of their preferredMappedTo descriptors
 # (mappedTo for SCRs without a preferred mapping)
 scr_leaves: true
+text:  # property paths from a concept's record to its English text: / joins steps, | joins alternatives in a step
+  name:
+    - rdfs:label
+  synonyms:  # record -> MeSH concepts -> terms -> strings
+    - mesh:preferredConcept|mesh:concept / mesh:preferredTerm|mesh:term / mesh:prefLabel|mesh:altLabel
+  definition:  # a descriptor's scope note, or an SCR's shorter note
+    - mesh:preferredConcept / mesh:scopeNote
+    - mesh:note
